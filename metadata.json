@@ -1,0 +1,6 @@
+{
+  "name": "Buku Kerja Guru SMP",
+  "description": "Aplikasi administrasi dan buku kerja harian guru Sekolah Menengah Pertama berbasis multi-user (Admin Kurikulum dan Guru).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
