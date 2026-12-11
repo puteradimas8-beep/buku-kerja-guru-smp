@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
   deleteDoc,
@@ -93,6 +93,29 @@ interface SchoolDataContextValue {
   activeTeacherId: string;
   activeTeacherName: string;
   activeTeacherNip: string;
+  selectedGuruClassId: string;
+  setSelectedGuruClassId: (id: string) => void;
+  selectedGuruSubjectId: string;
+  setSelectedGuruSubjectId: (id: string) => void;
+  formativeDate: string;
+  setFormativeDate: (date: string) => void;
+  formativeDrafts: Record<
+    string,
+    {
+      topic: string;
+      rows: Array<Omit<FormativeEntry, 'authorUid' | 'updatedAt'>>;
+      dirty: boolean;
+    }
+  >;
+  setFormativeDraft: (
+    sessionId: string,
+    draft: {
+      topic: string;
+      rows: Array<Omit<FormativeEntry, 'authorUid' | 'updatedAt'>>;
+      dirty: boolean;
+    }
+  ) => void;
+  clearFormativeDraft: (sessionId: string) => void;
 
   // Admin Operations
   saveSettings: (next: Omit<SchoolSettings, 'id' | 'schoolId' | 'updatedAt'>) => Promise<void>;
@@ -104,6 +127,7 @@ interface SchoolDataContextValue {
   saveStudent: (data: Omit<Student, 'schoolId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   deleteStudent: (studentId: string) => Promise<void>;
   saveSubject: (data: Omit<Subject, 'schoolId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  saveAllSubjectsKkmByGrade: (kkm7: number, kkm8: number, kkm9: number) => Promise<void>;
   deleteSubject: (subjectId: string) => Promise<void>;
   saveSchedule: (data: Omit<Schedule, 'schoolId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   deleteSchedule: (scheduleId: string) => Promise<void>;
@@ -171,6 +195,75 @@ export function SchoolDataProvider({ children }: { children: React.ReactNode }) 
   const [journals, setJournals] = useState<TeachingJournal[]>([]);
   const [formativeSessions, setFormativeSessions] = useState<FormativeSession[]>([]);
   const [studentGrades, setStudentGrades] = useState<StudentGrade[]>([]);
+  const [selectedGuruClassId, setSelectedGuruClassIdState] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    return window.sessionStorage.getItem('bk_guru_class_id') || '';
+  });
+  const [selectedGuruSubjectId, setSelectedGuruSubjectIdState] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    return window.sessionStorage.getItem('bk_guru_subject_id') || '';
+  });
+  const [formativeDate, setFormativeDateState] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    return window.sessionStorage.getItem('bk_formative_date') || '';
+  });
+  const [formativeDrafts, setFormativeDrafts] = useState<
+    Record<
+      string,
+      {
+        topic: string;
+        rows: Array<Omit<FormativeEntry, 'authorUid' | 'updatedAt'>>;
+        dirty: boolean;
+      }
+    >
+  >({});
+
+  const setSelectedGuruClassId = useCallback((id: string) => {
+    setSelectedGuruClassIdState(id);
+    if (typeof window !== 'undefined') {
+      if (id) window.sessionStorage.setItem('bk_guru_class_id', id);
+      else window.sessionStorage.removeItem('bk_guru_class_id');
+    }
+  }, []);
+
+  const setSelectedGuruSubjectId = useCallback((id: string) => {
+    setSelectedGuruSubjectIdState(id);
+    if (typeof window !== 'undefined') {
+      if (id) window.sessionStorage.setItem('bk_guru_subject_id', id);
+      else window.sessionStorage.removeItem('bk_guru_subject_id');
+    }
+  }, []);
+
+  const setFormativeDate = useCallback((date: string) => {
+    setFormativeDateState(date);
+    if (typeof window !== 'undefined') {
+      if (date) window.sessionStorage.setItem('bk_formative_date', date);
+      else window.sessionStorage.removeItem('bk_formative_date');
+    }
+  }, []);
+
+  const setFormativeDraft = useCallback(
+    (
+      sessionId: string,
+      draft: {
+        topic: string;
+        rows: Array<Omit<FormativeEntry, 'authorUid' | 'updatedAt'>>;
+        dirty: boolean;
+      }
+    ) => {
+      setFormativeDrafts((prev) => ({ ...prev, [sessionId]: draft }));
+    },
+    []
+  );
+
+  const clearFormativeDraft = useCallback((sessionId: string) => {
+    setFormativeDrafts((prev) => {
+      if (!prev[sessionId]) return prev;
+      const next = { ...prev };
+      delete next[sessionId];
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     if (!isAuthReady || !firebaseUser || !profile) {
@@ -843,12 +936,18 @@ export function SchoolDataProvider({ children }: { children: React.ReactNode }) 
     try {
       const exists = subjects.some((s) => s.id === data.id);
       const ref = doc(db, 'subjects', data.id);
+      const kkm7 = clampScore(data.kkmGrade7 ?? data.kkm);
+      const kkm8 = clampScore(data.kkmGrade8 ?? data.kkm);
+      const kkm9 = clampScore(data.kkmGrade9 ?? data.kkm);
       const payload = {
         id: data.id,
         schoolId: SCHOOL_ID,
         code: clampStr(data.code.toUpperCase(), MAX_LENGTHS.SUBJECT_CODE),
         name: clampStr(data.name, MAX_LENGTHS.SUBJECT_NAME),
-        kkm: clampScore(data.kkm),
+        kkm: clampScore(data.kkm ?? kkm7),
+        kkmGrade7: kkm7,
+        kkmGrade8: kkm8,
+        kkmGrade9: kkm9,
         hoursPerWeek: Math.max(1, Math.min(20, Number(data.hoursPerWeek) || 2)),
         updatedAt: serverTimestamp(),
       };
@@ -859,6 +958,32 @@ export function SchoolDataProvider({ children }: { children: React.ReactNode }) 
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `subjects/${data.id}`);
+    }
+  };
+
+  const saveAllSubjectsKkmByGrade: SchoolDataContextValue['saveAllSubjectsKkmByGrade'] = async (
+    kkm7,
+    kkm8,
+    kkm9
+  ) => {
+    if (subjects.length === 0) return;
+    try {
+      const batch = writeBatch(db);
+      const c7 = clampScore(kkm7);
+      const c8 = clampScore(kkm8);
+      const c9 = clampScore(kkm9);
+      for (const s of subjects) {
+        batch.update(doc(db, 'subjects', s.id), {
+          kkm: c7,
+          kkmGrade7: c7,
+          kkmGrade8: c8,
+          kkmGrade9: c9,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'subjects/bulk_kkm');
     }
   };
 
@@ -1026,21 +1151,22 @@ export function SchoolDataProvider({ children }: { children: React.ReactNode }) 
     }
   };
 
-  const fetchAttendanceEntries: SchoolDataContextValue['fetchAttendanceEntries'] = async (
-    recordId
-  ) => {
-    if (!firebaseUser) return [];
-    const path = `attendanceRecords/${recordId}/entries`;
-    try {
-      const q = isAdmin
-        ? collection(db, path)
-        : query(collection(db, path), where('authorUid', '==', firebaseUser.uid));
-      const snap = await getDocs(q);
-      return snap.docs.map((d) => d.data() as AttendanceEntry);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, path);
-    }
-  };
+  const fetchAttendanceEntries = useCallback<SchoolDataContextValue['fetchAttendanceEntries']>(
+    async (recordId) => {
+      if (!firebaseUser) return [];
+      const path = `attendanceRecords/${recordId}/entries`;
+      try {
+        const q = isAdmin
+          ? collection(db, path)
+          : query(collection(db, path), where('authorUid', '==', firebaseUser.uid));
+        const snap = await getDocs(q);
+        return snap.docs.map((d) => d.data() as AttendanceEntry);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, path);
+      }
+    },
+    [firebaseUser, isAdmin]
+  );
 
   const saveAttendanceSession: SchoolDataContextValue['saveAttendanceSession'] = async ({
     recordId,
@@ -1182,21 +1308,22 @@ export function SchoolDataProvider({ children }: { children: React.ReactNode }) 
     }
   };
 
-  const fetchFormativeEntries: SchoolDataContextValue['fetchFormativeEntries'] = async (
-    sessionId
-  ) => {
-    if (!firebaseUser) return [];
-    const path = `formativeSessions/${sessionId}/entries`;
-    try {
-      const q = isAdmin
-        ? collection(db, path)
-        : query(collection(db, path), where('authorUid', '==', firebaseUser.uid));
-      const snap = await getDocs(q);
-      return snap.docs.map((d) => d.data() as FormativeEntry);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, path);
-    }
-  };
+  const fetchFormativeEntries = useCallback<SchoolDataContextValue['fetchFormativeEntries']>(
+    async (sessionId) => {
+      if (!firebaseUser) return [];
+      const path = `formativeSessions/${sessionId}/entries`;
+      try {
+        const q = isAdmin
+          ? collection(db, path)
+          : query(collection(db, path), where('authorUid', '==', firebaseUser.uid));
+        const snap = await getDocs(q);
+        return snap.docs.map((d) => d.data() as FormativeEntry);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, path);
+      }
+    },
+    [firebaseUser, isAdmin]
+  );
 
   const saveFormativeSession: SchoolDataContextValue['saveFormativeSession'] = async ({
     sessionId,
@@ -1264,6 +1391,7 @@ export function SchoolDataProvider({ children }: { children: React.ReactNode }) 
       }
 
       await batch.commit();
+      clearFormativeDraft(sessionId);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `formativeSessions/${sessionId}`);
     }
@@ -1343,6 +1471,15 @@ export function SchoolDataProvider({ children }: { children: React.ReactNode }) 
         activeTeacherId,
         activeTeacherName,
         activeTeacherNip,
+        selectedGuruClassId,
+        setSelectedGuruClassId,
+        selectedGuruSubjectId,
+        setSelectedGuruSubjectId,
+        formativeDate,
+        setFormativeDate,
+        formativeDrafts,
+        setFormativeDraft,
+        clearFormativeDraft,
         saveSettings,
         saveTeacher,
         deleteTeacher,
@@ -1352,6 +1489,7 @@ export function SchoolDataProvider({ children }: { children: React.ReactNode }) 
         saveStudent,
         deleteStudent,
         saveSubject,
+        saveAllSubjectsKkmByGrade,
         deleteSubject,
         saveSchedule,
         deleteSchedule,

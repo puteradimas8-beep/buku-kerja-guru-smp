@@ -8,7 +8,7 @@ import {
   exportGradesToExcel,
   triggerOfficialPrint,
 } from '@/src/lib/exportUtils';
-import { clampScore, computeAverage, getPredikat } from '@/src/lib/validation';
+import { clampScore, computeAverage, getPredikat, getSubjectKkmForGrade } from '@/src/lib/validation';
 
 interface DraftGradeRow {
   studentId: string;
@@ -40,28 +40,49 @@ export function GradesReportView() {
     settings,
     studentGrades,
     formativeSessions,
+    formativeDrafts,
     fetchFormativeEntries,
     saveStudentGrade,
+    selectedGuruClassId,
+    setSelectedGuruClassId,
+    selectedGuruSubjectId,
+    setSelectedGuruSubjectId,
   } = useSchoolData();
 
-  const [classId, setClassId] = useState(classes[0]?.id || '');
-  const [subjectId, setSubjectId] = useState(subjects[0]?.id || '');
+  const sortedClasses = useMemo(
+    () => [...classes].sort((a, b) => a.name.localeCompare(b.name)),
+    [classes]
+  );
+  const sortedSubjects = useMemo(
+    () => [...subjects].sort((a, b) => a.name.localeCompare(b.name)),
+    [subjects]
+  );
+
+  const classId = selectedGuruClassId || sortedClasses[0]?.id || '';
+  const subjectId = selectedGuruSubjectId || sortedSubjects[0]?.id || '';
+  const setClassId = (id: string) => setSelectedGuruClassId(id);
+  const setSubjectId = (id: string) => setSelectedGuruSubjectId(id);
+
   const [rows, setRows] = useState<DraftGradeRow[]>([]);
   const [saving, setSaving] = useState(false);
   const [syncingFormative, setSyncingFormative] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!classId && classes.length > 0) setClassId(classes[0].id);
-  }, [classes, classId]);
+    if (!selectedGuruClassId && sortedClasses.length > 0) {
+      setSelectedGuruClassId(sortedClasses[0].id);
+    }
+  }, [sortedClasses, selectedGuruClassId, setSelectedGuruClassId]);
 
   useEffect(() => {
-    if (!subjectId && subjects.length > 0) setSubjectId(subjects[0].id);
-  }, [subjects, subjectId]);
+    if (!selectedGuruSubjectId && sortedSubjects.length > 0) {
+      setSelectedGuruSubjectId(sortedSubjects[0].id);
+    }
+  }, [sortedSubjects, selectedGuruSubjectId, setSelectedGuruSubjectId]);
 
   const currentClass = classes.find((c) => c.id === classId);
   const currentSubject = subjects.find((s) => s.id === subjectId);
-  const kkm = currentSubject?.kkm ?? 75;
+  const kkm = getSubjectKkmForGrade(currentSubject, currentClass?.grade);
 
   const classStudents = useMemo(
     () =>
@@ -105,21 +126,48 @@ export function GradesReportView() {
       const relevantSessions = formativeSessions.filter(
         (s) => s.classId === classId && s.subjectId === subjectId
       );
-      if (relevantSessions.length === 0) {
+      const sessionSuffix = `_${classId}_${subjectId}`;
+      const relevantDraftEntries = Object.entries(formativeDrafts).filter(
+        ([sid, draft]) => sid.endsWith(sessionSuffix) && draft.dirty && draft.rows.length > 0
+      );
+
+      if (relevantSessions.length === 0 && relevantDraftEntries.length === 0) {
         setFeedback('Belum ada sesi ceklis formatif untuk kelas & mapel ini.');
         return;
       }
-      const allEntries = await Promise.all(
-        relevantSessions.map((ses) => fetchFormativeEntries(ses.id))
-      );
+
+      const sessionScoreById = new Map<string, Map<string, number>>();
+      if (relevantSessions.length > 0) {
+        const allEntries = await Promise.all(
+          relevantSessions.map((ses) => fetchFormativeEntries(ses.id))
+        );
+        relevantSessions.forEach((ses, idx) => {
+          const perStudent = new Map<string, number>();
+          for (const e of allEntries[idx] || []) {
+            perStudent.set(e.studentId, e.score);
+          }
+          sessionScoreById.set(ses.id, perStudent);
+        });
+      }
+
+      // Include any unsaved formative draft edits without clearing or overwriting checkmarks
+      for (const [sid, draft] of relevantDraftEntries) {
+        const perStudent = new Map<string, number>();
+        for (const r of draft.rows) {
+          perStudent.set(r.studentId, r.score);
+        }
+        sessionScoreById.set(sid, perStudent);
+      }
+
       const scoreMap = new Map<string, number[]>();
-      for (const entryList of allEntries) {
-        for (const e of entryList) {
-          const arr = scoreMap.get(e.studentId) || [];
-          arr.push(e.score);
-          scoreMap.set(e.studentId, arr);
+      for (const perStudent of sessionScoreById.values()) {
+        for (const [studentId, score] of perStudent.entries()) {
+          const arr = scoreMap.get(studentId) || [];
+          arr.push(score);
+          scoreMap.set(studentId, arr);
         }
       }
+
       setRows((prev) =>
         prev.map((r) => {
           const list = scoreMap.get(r.studentId);
@@ -128,7 +176,7 @@ export function GradesReportView() {
         })
       );
       setFeedback(
-        `Berhasil menyinkronkan nilai Formatif dari ${relevantSessions.length} sesi observasi.`
+        `Berhasil menarik nilai Formatif dari ${sessionScoreById.size} sesi observasi (data & centang di halaman Nilai Formatif tetap tersimpan utuh).`
       );
     } finally {
       setSyncingFormative(false);
@@ -281,7 +329,8 @@ export function GradesReportView() {
       <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
         <div className="flex flex-wrap items-center gap-6 tabular-nums">
           <span className="text-slate-600">
-            KKM/KKTP: <strong className="text-slate-900">{kkm}</strong>
+            KKM/KKTP{currentClass ? ` (Kelas ${currentClass.grade})` : ''}:{' '}
+            <strong className="text-slate-900">{kkm}</strong>
           </span>
           <span className="text-slate-600">
             Rata-Rata Kelas: <strong className="text-slate-900">{classAverage}</strong>

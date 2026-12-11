@@ -32,7 +32,7 @@ import {
 } from '@/src/lib/validation';
 import type { UserProfile, UserRole, ViewMode } from '@/src/types';
 
-const BOOTSTRAPPED_ADMIN_EMAIL = 'istanto60@guru.smp.belajar.id';
+const BOOTSTRAPPED_ADMIN_EMAIL = 'puteradimas8@gmail.com';
 
 interface AuthContextValue {
   firebaseUser: User | null;

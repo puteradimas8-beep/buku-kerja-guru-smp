@@ -116,6 +116,9 @@ export interface Subject {
   code: string;
   name: string;
   kkm: number;
+  kkmGrade7?: number;
+  kkmGrade8?: number;
+  kkmGrade9?: number;
   hoursPerWeek: number;
   createdAt?: unknown;
   updatedAt?: unknown;

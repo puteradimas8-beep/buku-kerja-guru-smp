@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { CheckSquare, Save, Square, Users } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { CalendarPlus, CheckSquare, Save, Square, Users } from 'lucide-react';
 import { useSchoolData } from '@/src/contexts/SchoolDataContext';
 import { ContextFilterBar } from '@/src/components/ContextFilterBar';
 import { clampScore, todayIsoDate } from '@/src/lib/validation';
@@ -16,6 +16,8 @@ interface DraftFormativeRow {
   score: number;
   note: string;
 }
+
+const DEFAULT_TOPIC = 'Observasi Keaktifan & Penalaran Kontekstual';
 
 const INDICATORS: Array<{
   key: keyof Pick<
@@ -49,25 +51,78 @@ export function FormativeView() {
     formativeSessions,
     fetchFormativeEntries,
     saveFormativeSession,
+    selectedGuruClassId,
+    setSelectedGuruClassId,
+    selectedGuruSubjectId,
+    setSelectedGuruSubjectId,
+    formativeDate,
+    setFormativeDate,
+    formativeDrafts,
+    setFormativeDraft,
   } = useSchoolData();
 
-  const [classId, setClassId] = useState(classes[0]?.id || '');
-  const [subjectId, setSubjectId] = useState(subjects[0]?.id || '');
-  const [date, setDate] = useState(todayIsoDate());
-  const [topic, setTopic] = useState('Observasi Keaktifan & Penalaran Kontekstual');
+  const sortedClasses = useMemo(
+    () => [...classes].sort((a, b) => a.name.localeCompare(b.name)),
+    [classes]
+  );
+  const sortedSubjects = useMemo(
+    () => [...subjects].sort((a, b) => a.name.localeCompare(b.name)),
+    [subjects]
+  );
 
+  const classId = selectedGuruClassId || sortedClasses[0]?.id || '';
+  const subjectId = selectedGuruSubjectId || sortedSubjects[0]?.id || '';
+  const date = formativeDate || todayIsoDate();
+
+  const setClassId = (id: string) => setSelectedGuruClassId(id);
+  const setSubjectId = (id: string) => setSelectedGuruSubjectId(id);
+  const setDate = (val: string) => {
+    manualDateRef.current = true;
+    setFormativeDate(val);
+  };
+
+  const manualDateRef = useRef<boolean>(Boolean(formativeDate));
+  const draftsRef = useRef(formativeDrafts);
+  draftsRef.current = formativeDrafts;
+
+  const [topic, setTopic] = useState(DEFAULT_TOPIC);
   const [rows, setRows] = useState<DraftFormativeRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!classId && classes.length > 0) setClassId(classes[0].id);
-  }, [classes, classId]);
+    if (!selectedGuruClassId && sortedClasses.length > 0) {
+      setSelectedGuruClassId(sortedClasses[0].id);
+    }
+  }, [sortedClasses, selectedGuruClassId, setSelectedGuruClassId]);
 
   useEffect(() => {
-    if (!subjectId && subjects.length > 0) setSubjectId(subjects[0].id);
-  }, [subjects, subjectId]);
+    if (!selectedGuruSubjectId && sortedSubjects.length > 0) {
+      setSelectedGuruSubjectId(sortedSubjects[0].id);
+    }
+  }, [sortedSubjects, selectedGuruSubjectId, setSelectedGuruSubjectId]);
+
+  // If no explicit date has been picked yet and today has no saved session for this class+subject,
+  // auto-open the latest saved session date so saved checkmarks are immediately visible.
+  useEffect(() => {
+    if (manualDateRef.current || !classId || !subjectId) return;
+    const today = todayIsoDate();
+    const todaySessionId = `frm_${today}_${classId}_${subjectId}`;
+    const hasTodaySession = formativeSessions.some((s) => s.id === todaySessionId);
+    if (hasTodaySession) {
+      if (formativeDate !== today) setFormativeDate(today);
+      return;
+    }
+    const latestSaved = [...formativeSessions]
+      .filter((s) => s.classId === classId && s.subjectId === subjectId)
+      .sort((a, b) => b.date.localeCompare(a.date))[0];
+    if (latestSaved) {
+      setFormativeDate(latestSaved.date);
+    } else if (!formativeDate) {
+      setFormativeDate(today);
+    }
+  }, [classId, subjectId, formativeSessions, formativeDate, setFormativeDate]);
 
   const classStudents = useMemo(
     () =>
@@ -80,6 +135,14 @@ export function FormativeView() {
   const sessionId =
     classId && subjectId && date ? `frm_${date}_${classId}_${subjectId}` : '';
 
+  const matchingSession = useMemo(
+    () => formativeSessions.find((s) => s.id === sessionId),
+    [formativeSessions, sessionId]
+  );
+  const matchingSessionUpdatedKey = matchingSession
+    ? `${matchingSession.id}:${matchingSession.averageScore}:${matchingSession.participantCount}:${matchingSession.topic}`
+    : '';
+
   useEffect(() => {
     let active = true;
     async function load() {
@@ -87,33 +150,16 @@ export function FormativeView() {
         setRows([]);
         return;
       }
-      setLoading(true);
-      setSavedMsg(null);
-      try {
-        const existingHeader = formativeSessions.find((s) => s.id === sessionId);
-        if (existingHeader) setTopic(existingHeader.topic);
-        const existingEntries = existingHeader
-          ? await fetchFormativeEntries(sessionId)
-          : [];
-        if (!active) return;
-        const map = new Map(existingEntries.map((e) => [e.studentId, e]));
+
+      // Preserve unsaved/in-progress checkmarks if the user already edited this session
+      const existingDraft = draftsRef.current[sessionId];
+      if (existingDraft?.dirty) {
+        const draftMap = new Map(existingDraft.rows.map((r) => [r.studentId, r]));
+        setTopic(existingDraft.topic || DEFAULT_TOPIC);
         setRows(
           classStudents.map((st) => {
-            const saved = map.get(st.id);
-            if (saved) {
-              return {
-                studentId: st.id,
-                studentName: st.name,
-                nis: st.nis,
-                askQuestion: saved.askQuestion,
-                answerQuestion: saved.answerQuestion,
-                expressOpinion: saved.expressOpinion,
-                groupCollab: saved.groupCollab,
-                completeTask: saved.completeTask,
-                score: saved.score,
-                note: saved.note,
-              };
-            }
+            const d = draftMap.get(st.id);
+            if (d) return d;
             return {
               studentId: st.id,
               studentName: st.name,
@@ -128,6 +174,52 @@ export function FormativeView() {
             };
           })
         );
+        return;
+      }
+
+      setLoading(true);
+      setSavedMsg(null);
+      try {
+        if (matchingSession) {
+          setTopic(matchingSession.topic);
+        } else {
+          setTopic(DEFAULT_TOPIC);
+        }
+        const existingEntries = matchingSession
+          ? await fetchFormativeEntries(sessionId)
+          : [];
+        if (!active) return;
+        const map = new Map(existingEntries.map((e) => [e.studentId, e]));
+        const loadedRows: DraftFormativeRow[] = classStudents.map((st) => {
+          const saved = map.get(st.id);
+          if (saved) {
+            return {
+              studentId: st.id,
+              studentName: st.name,
+              nis: st.nis,
+              askQuestion: saved.askQuestion,
+              answerQuestion: saved.answerQuestion,
+              expressOpinion: saved.expressOpinion,
+              groupCollab: saved.groupCollab,
+              completeTask: saved.completeTask,
+              score: saved.score,
+              note: saved.note,
+            };
+          }
+          return {
+            studentId: st.id,
+            studentName: st.name,
+            nis: st.nis,
+            askQuestion: false,
+            answerQuestion: false,
+            expressOpinion: false,
+            groupCollab: true,
+            completeTask: true,
+            score: 70,
+            note: '',
+          };
+        });
+        setRows(loadedRows);
       } finally {
         if (active) setLoading(false);
       }
@@ -136,7 +228,7 @@ export function FormativeView() {
     return () => {
       active = false;
     };
-  }, [sessionId, classStudents, formativeSessions, fetchFormativeEntries]);
+  }, [sessionId, classStudents, matchingSession, matchingSessionUpdatedKey, fetchFormativeEntries]);
 
   const currentClass = classes.find((c) => c.id === classId);
   const currentSubject = subjects.find((s) => s.id === subjectId);
@@ -146,6 +238,22 @@ export function FormativeView() {
     return Math.round((rows.reduce((s, r) => s + r.score, 0) / rows.length) * 10) / 10;
   }, [rows]);
 
+  const updateDraftRows = (
+    updater: (prev: DraftFormativeRow[]) => DraftFormativeRow[]
+  ) => {
+    setRows((prev) => {
+      const next = updater(prev);
+      if (sessionId) {
+        setFormativeDraft(sessionId, {
+          topic,
+          rows: next,
+          dirty: true,
+        });
+      }
+      return next;
+    });
+  };
+
   const toggleIndicator = (
     studentId: string,
     key: keyof Pick<
@@ -153,7 +261,7 @@ export function FormativeView() {
       'askQuestion' | 'answerQuestion' | 'expressOpinion' | 'groupCollab' | 'completeTask'
     >
   ) => {
-    setRows((prev) =>
+    updateDraftRows((prev) =>
       prev.map((r) => {
         if (r.studentId !== studentId) return r;
         const updated = { ...r, [key]: !r[key] };
@@ -188,9 +296,12 @@ export function FormativeView() {
       [...formativeSessions]
         .filter((s) => !classId || s.classId === classId)
         .sort((a, b) => b.date.localeCompare(a.date))
-        .slice(0, 6),
+        .slice(0, 8),
     [formativeSessions, classId]
   );
+
+  const isToday = date === todayIsoDate();
+  const hasDirtyDraft = Boolean(sessionId && formativeDrafts[sessionId]?.dirty);
 
   return (
     <div className="space-y-6">
@@ -211,11 +322,23 @@ export function FormativeView() {
         date={date}
         onChangeDate={setDate}
         extraContent={
-          <div className="text-right">
-            <p className="text-xs text-slate-500">Rata-Rata Formatif Sesi</p>
-            <p className="text-lg font-bold text-teal-800 font-mono tabular-nums">
-              {avgClassScore}
-            </p>
+          <div className="flex items-center gap-3">
+            {!isToday && (
+              <button
+                type="button"
+                onClick={() => setDate(todayIsoDate())}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md cursor-pointer"
+              >
+                <CalendarPlus className="w-3.5 h-3.5" />
+                Sesi Hari Ini
+              </button>
+            )}
+            <div className="text-right">
+              <p className="text-xs text-slate-500">Rata-Rata Formatif Sesi</p>
+              <p className="text-lg font-bold text-teal-800 font-mono tabular-nums">
+                {avgClassScore}
+              </p>
+            </div>
           </div>
         }
       />
@@ -229,7 +352,17 @@ export function FormativeView() {
             type="text"
             maxLength={240}
             value={topic}
-            onChange={(e) => setTopic(e.target.value)}
+            onChange={(e) => {
+              const nextTopic = e.target.value;
+              setTopic(nextTopic);
+              if (sessionId) {
+                setFormativeDraft(sessionId, {
+                  topic: nextTopic,
+                  rows,
+                  dirty: true,
+                });
+              }
+            }}
             className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-700"
           />
         </div>
@@ -243,6 +376,12 @@ export function FormativeView() {
           {saving ? 'Menyimpan...' : 'Simpan Ceklis Formatif'}
         </button>
       </div>
+
+      {hasDirtyDraft && !savedMsg && (
+        <div className="p-3 bg-amber-50 border border-amber-200 rounded-md text-xs font-medium text-amber-800">
+          Perubahan ceklis formatif tersimpan sementara. Klik &quot;Simpan Ceklis Formatif&quot; untuk menyimpan permanen ke server.
+        </div>
+      )}
 
       {savedMsg && (
         <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-md text-xs font-medium text-emerald-800">
@@ -318,7 +457,7 @@ export function FormativeView() {
                         value={row.score}
                         onChange={(e) => {
                           const val = clampScore(Number(e.target.value));
-                          setRows((prev) =>
+                          updateDraftRows((prev) =>
                             prev.map((r) =>
                               r.studentId === row.studentId
                                 ? { ...r, score: val }
@@ -334,15 +473,16 @@ export function FormativeView() {
                         type="text"
                         maxLength={300}
                         value={row.note}
-                        onChange={(e) =>
-                          setRows((prev) =>
+                        onChange={(e) => {
+                          const nextNote = e.target.value;
+                          updateDraftRows((prev) =>
                             prev.map((r) =>
                               r.studentId === row.studentId
-                                ? { ...r, note: e.target.value }
+                                ? { ...r, note: nextNote }
                                 : r
                             )
-                          )
-                        }
+                          );
+                        }}
                         placeholder="Catatan pencapaian siswa..."
                         className="w-full min-w-[200px] px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:border-teal-700"
                       />
@@ -363,28 +503,35 @@ export function FormativeView() {
             </h2>
           </div>
           <div className="divide-y divide-slate-200 text-xs">
-            {recentSessions.map((ses) => (
-              <button
-                key={ses.id}
-                type="button"
-                onClick={() => {
-                  setDate(ses.date);
-                  setSubjectId(ses.subjectId);
-                }}
-                className="w-full px-5 py-3 flex items-center justify-between gap-4 hover:bg-slate-50 text-left cursor-pointer"
-              >
-                <div>
-                  <span className="font-mono tabular-nums font-semibold text-slate-900">
-                    {ses.date}
+            {recentSessions.map((ses) => {
+              const isSelected = ses.id === sessionId;
+              return (
+                <button
+                  key={ses.id}
+                  type="button"
+                  onClick={() => {
+                    setDate(ses.date);
+                    setSubjectId(ses.subjectId);
+                  }}
+                  className={`w-full px-5 py-3 flex items-center justify-between gap-4 text-left cursor-pointer ${
+                    isSelected ? 'bg-teal-50/70' : 'hover:bg-slate-50'
+                  }`}
+                >
+                  <div>
+                    <span className="font-mono tabular-nums font-semibold text-slate-900">
+                      {ses.date}
+                    </span>
+                    <span className="mx-2 text-slate-300">·</span>
+                    <span className="font-semibold text-teal-800">{ses.subjectName}</span>
+                    <span className="mx-2 text-slate-300">·</span>
+                    <span className="font-medium text-slate-800">{ses.topic}</span>
+                  </div>
+                  <span className="font-mono tabular-nums text-teal-800 font-semibold shrink-0">
+                    Rata-rata: {ses.averageScore}
                   </span>
-                  <span className="mx-2 text-slate-300">·</span>
-                  <span className="font-medium text-slate-800">{ses.topic}</span>
-                </div>
-                <span className="font-mono tabular-nums text-teal-800 font-semibold shrink-0">
-                  Rata-rata: {ses.averageScore}
-                </span>
-              </button>
-            ))}
+                </button>
+              );
+            })}
           </div>
         </div>
       )}

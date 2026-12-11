@@ -1,13 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Pencil, Plus, Save, Trash2, X } from 'lucide-react';
 import { useSchoolData } from '@/src/contexts/SchoolDataContext';
-import {
-  makeId,
-  normalizeClassLabel,
-  normalizeRoomLabel,
-  normalizeTeacherName,
-} from '@/src/lib/validation';
-import type { DayName, PeriodSlot, Schedule } from '@/src/types';
+import { getSubjectKkmForGrade, makeId, normalizeClassLabel, normalizeRoomLabel, normalizeTeacherName } from '@/src/lib/validation';
+import type { DayName, PeriodSlot, Schedule, Subject } from '@/src/types';
 
 type CurriculumTab = 'subjects_weights' | 'periods' | 'schedules';
 
@@ -20,6 +15,7 @@ export function AdminCurriculumSettingsView() {
     schedules,
     saveSettings,
     saveSubject,
+    saveAllSubjectsKkmByGrade,
     deleteSubject,
     saveSchedule,
     deleteSchedule,
@@ -49,10 +45,25 @@ export function AdminCurriculumSettingsView() {
   const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
 
   // Subject form
+  const [editingSubjectId, setEditingSubjectId] = useState<string | null>(null);
   const [subCode, setSubCode] = useState('');
   const [subName, setSubName] = useState('');
-  const [subKkm, setSubKkm] = useState(75);
+  const [subKkm7, setSubKkm7] = useState(75);
+  const [subKkm8, setSubKkm8] = useState(75);
+  const [subKkm9, setSubKkm9] = useState(75);
   const [subHours, setSubHours] = useState(4);
+
+  // Bulk grade KKM helper
+  const [bulkKkm7, setBulkKkm7] = useState(() =>
+    subjects[0] ? getSubjectKkmForGrade(subjects[0], 7) : 72
+  );
+  const [bulkKkm8, setBulkKkm8] = useState(() =>
+    subjects[0] ? getSubjectKkmForGrade(subjects[0], 8) : 73
+  );
+  const [bulkKkm9, setBulkKkm9] = useState(() =>
+    subjects[0] ? getSubjectKkmForGrade(subjects[0], 9) : 75
+  );
+  const [savingBulkKkm, setSavingBulkKkm] = useState(false);
 
   // Schedule form
   const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
@@ -131,18 +142,60 @@ export function AdminCurriculumSettingsView() {
     }
   };
 
+  const startEditSubject = (subj: Subject) => {
+    setEditingSubjectId(subj.id);
+    setSubCode(subj.code);
+    setSubName(subj.name);
+    setSubKkm7(getSubjectKkmForGrade(subj, 7));
+    setSubKkm8(getSubjectKkmForGrade(subj, 8));
+    setSubKkm9(getSubjectKkmForGrade(subj, 9));
+    setSubHours(subj.hoursPerWeek);
+  };
+
+  const cancelEditSubject = () => {
+    setEditingSubjectId(null);
+    setSubCode('');
+    setSubName('');
+    setSubKkm7(75);
+    setSubKkm8(75);
+    setSubKkm9(75);
+    setSubHours(4);
+  };
+
   const handleAddSubject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!subCode.trim() || !subName.trim()) return;
     await saveSubject({
-      id: makeId('subj'),
+      id: editingSubjectId || makeId('subj'),
       code: subCode.trim().toUpperCase(),
       name: subName.trim(),
-      kkm: subKkm,
+      kkm: subKkm7,
+      kkmGrade7: subKkm7,
+      kkmGrade8: subKkm8,
+      kkmGrade9: subKkm9,
       hoursPerWeek: subHours,
     });
-    setSubCode('');
-    setSubName('');
+    setSettingsMsg(
+      editingSubjectId
+        ? `Mata pelajaran ${subName.trim()} dan KKM/KKTP per tingkat berhasil diperbarui.`
+        : `Mata pelajaran ${subName.trim()} berhasil ditambahkan.`
+    );
+    cancelEditSubject();
+  };
+
+  const handleBulkApplyKkm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (subjects.length === 0) return;
+    setSavingBulkKkm(true);
+    setSettingsMsg(null);
+    try {
+      await saveAllSubjectsKkmByGrade(bulkKkm7, bulkKkm8, bulkKkm9);
+      setSettingsMsg(
+        `KKM/KKTP serentak (Kelas 7: ${bulkKkm7}, Kelas 8: ${bulkKkm8}, Kelas 9: ${bulkKkm9}) berhasil diterapkan ke seluruh mata pelajaran.`
+      );
+    } finally {
+      setSavingBulkKkm(false);
+    }
   };
 
   const startEditSchedule = (sch: Schedule) => {
@@ -486,11 +539,90 @@ export function AdminCurriculumSettingsView() {
             </div>
           </form>
 
+          {/* Bulk KKM per Grade Level */}
+          <form
+            onSubmit={(e) => void handleBulkApplyKkm(e)}
+            className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col lg:flex-row lg:items-end justify-between gap-4"
+          >
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                Pengaturan KKM/KKTP per Tingkat Kelas
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Tetapkan KKM/KKTP untuk Kelas 7, 8, dan 9 ke seluruh mapel sekaligus, atau ubah per mapel pada tabel di bawah.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-end gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  KKM Kelas 7
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={bulkKkm7}
+                  onChange={(e) => setBulkKkm7(Number(e.target.value))}
+                  className="w-20 px-2.5 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  KKM Kelas 8
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={bulkKkm8}
+                  onChange={(e) => setBulkKkm8(Number(e.target.value))}
+                  className="w-20 px-2.5 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  KKM Kelas 9
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={bulkKkm9}
+                  onChange={(e) => setBulkKkm9(Number(e.target.value))}
+                  className="w-20 px-2.5 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={savingBulkKkm || subjects.length === 0}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {savingBulkKkm ? 'Menerapkan...' : 'Terapkan ke Semua Mapel'}
+              </button>
+            </div>
+          </form>
+
           {/* Subjects Master */}
           <form
             onSubmit={(e) => void handleAddSubject(e)}
-            className="bg-white border border-slate-200 rounded-lg p-5 grid grid-cols-1 sm:grid-cols-5 gap-4 items-end"
+            className="bg-white border border-slate-200 rounded-lg p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-8 gap-3 items-end"
           >
+            {editingSubjectId && (
+              <div className="sm:col-span-2 lg:col-span-8 flex items-center justify-between border-b border-slate-200 pb-2.5 mb-1">
+                <span className="text-xs font-semibold text-teal-800">
+                  Mode Edit Mata Pelajaran &amp; KKM/KKTP
+                </span>
+                <button
+                  type="button"
+                  onClick={cancelEditSubject}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  Batal Edit
+                </button>
+              </div>
+            )}
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
                 Kode Mapel *
@@ -505,7 +637,7 @@ export function AdminCurriculumSettingsView() {
                 className="w-full px-3 py-2 text-sm font-mono uppercase border border-slate-300 rounded-md"
               />
             </div>
-            <div className="sm:col-span-2">
+            <div className="lg:col-span-2">
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
                 Nama Mata Pelajaran *
               </label>
@@ -519,40 +651,68 @@ export function AdminCurriculumSettingsView() {
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
               />
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  KKM
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={subKkm}
-                  onChange={(e) => setSubKkm(Number(e.target.value))}
-                  className="w-full px-2.5 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  JP/Mg
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={20}
-                  value={subHours}
-                  onChange={(e) => setSubHours(Number(e.target.value))}
-                  className="w-full px-2.5 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
-                />
-              </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                KKM Kls 7
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={subKkm7}
+                onChange={(e) => setSubKkm7(Number(e.target.value))}
+                className="w-full px-2.5 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                KKM Kls 8
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={subKkm8}
+                onChange={(e) => setSubKkm8(Number(e.target.value))}
+                className="w-full px-2.5 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                KKM Kls 9
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={subKkm9}
+                onChange={(e) => setSubKkm9(Number(e.target.value))}
+                className="w-full px-2.5 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                JP/Mg
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={20}
+                value={subHours}
+                onChange={(e) => setSubHours(Number(e.target.value))}
+                className="w-full px-2.5 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
+              />
             </div>
             <button
               type="submit"
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md cursor-pointer"
             >
-              <Plus className="w-4 h-4" />
-              Tambah Mapel
+              {editingSubjectId ? (
+                <Save className="w-4 h-4" />
+              ) : (
+                <Plus className="w-4 h-4" />
+              )}
+              {editingSubjectId ? 'Simpan Mapel' : 'Tambah Mapel'}
             </button>
           </form>
 
@@ -562,34 +722,63 @@ export function AdminCurriculumSettingsView() {
                 <tr className="bg-slate-50 border-b border-slate-200 font-semibold text-slate-600">
                   <th className="py-3 px-4">Kode</th>
                   <th className="py-3 px-4">Mata Pelajaran</th>
-                  <th className="py-3 px-4 text-right">KKM/KKTP</th>
+                  <th className="py-3 px-3 text-right">KKM Kls 7</th>
+                  <th className="py-3 px-3 text-right">KKM Kls 8</th>
+                  <th className="py-3 px-3 text-right">KKM Kls 9</th>
                   <th className="py-3 px-4 text-right">Alokasi JP/Minggu</th>
-                  <th className="py-3 px-4 text-right">Hapus</th>
+                  <th className="py-3 px-4 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {subjects.map((s) => (
-                  <tr key={s.id} className="hover:bg-slate-50/70">
+                  <tr
+                    key={s.id}
+                    className={
+                      editingSubjectId === s.id
+                        ? 'bg-teal-50/60'
+                        : 'hover:bg-slate-50/70'
+                    }
+                  >
                     <td className="py-3 px-4 font-mono font-semibold text-slate-700">
                       {s.code}
                     </td>
                     <td className="py-3 px-4 font-medium text-slate-900 text-sm">
                       {s.name}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
-                      {s.kkm}
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
+                      {getSubjectKkmForGrade(s, 7)}
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
+                      {getSubjectKkmForGrade(s, 8)}
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
+                      {getSubjectKkmForGrade(s, 9)}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
                       {s.hoursPerWeek} JP
                     </td>
                     <td className="py-3 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => void deleteSubject(s.id)}
-                        className="p-1 text-slate-400 hover:text-red-700 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => startEditSubject(s)}
+                          title="Edit mapel & KKM"
+                          className="p-1 text-slate-400 hover:text-teal-700 cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (editingSubjectId === s.id) cancelEditSubject();
+                            void deleteSubject(s.id);
+                          }}
+                          title="Hapus mapel"
+                          className="p-1 text-slate-400 hover:text-red-700 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}

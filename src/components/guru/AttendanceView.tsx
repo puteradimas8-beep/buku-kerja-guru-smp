@@ -13,8 +13,8 @@ import { useSchoolData } from '@/src/contexts/SchoolDataContext';
 import { ContextFilterBar } from '@/src/components/ContextFilterBar';
 import {
   exportAttendanceToExcel,
+  exportAttendanceToPdf,
   type MonthlyAttendanceExportRow,
-  triggerOfficialPrint,
 } from '@/src/lib/exportUtils';
 import { todayIsoDate } from '@/src/lib/validation';
 import type { AttendanceEntry, AttendanceStatus, QuickContextIntent } from '@/src/types';
@@ -32,7 +32,7 @@ interface DraftRow {
 }
 
 interface ColumnSession {
-  colIndex: number; // 1..31
+  colIndex: number; // 1..N (1..31 on sheet 1, 32..62 on sheet 2, etc.)
   recordId: string;
   date: string;
   periodSlot: number;
@@ -40,6 +40,8 @@ interface ColumnSession {
   isSaved: boolean;
   isActive: boolean;
 }
+
+const COLUMNS_PER_SHEET = 31;
 
 const STATUS_OPTIONS: Array<{ code: AttendanceStatus; label: string; activeCls: string }> = [
   { code: 'H', label: 'Hadir', activeCls: 'bg-emerald-700 text-white border-emerald-700' },
@@ -104,6 +106,7 @@ export function AttendanceView({ initialIntent }: AttendanceViewProps) {
   const [loadingEntries, setLoadingEntries] = useState(false);
   const [loadingSheet, setLoadingSheet] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
   const [entriesByRecord, setEntriesByRecord] = useState<
@@ -202,13 +205,12 @@ export function AttendanceView({ initialIntent }: AttendanceViewProps) {
     };
   }, [recordId, classStudents, existingHeader, fetchAttendanceEntries]);
 
-  // All saved sessions for selected class and subject (up to 31 meetings)
+  // All saved sessions for selected class and subject
   const savedSubjectSessions = useMemo(
     () =>
       attendanceRecords
         .filter((r) => r.classId === classId && r.subjectId === subjectId)
-        .sort((a, b) => a.date.localeCompare(b.date) || a.periodSlot - b.periodSlot)
-        .slice(0, 31),
+        .sort((a, b) => a.date.localeCompare(b.date) || a.periodSlot - b.periodSlot),
     [attendanceRecords, classId, subjectId]
   );
 
@@ -289,10 +291,25 @@ export function AttendanceView({ initialIntent }: AttendanceViewProps) {
     }
   };
 
-  const columnNumbers = useMemo(() => Array.from({ length: 31 }, (_, i) => i + 1), []);
+  // Determine how many 31-column sheets are needed.
+  // When a sheet is completely filled (e.g. 31, 62 saved meetings), automatically open the next sheet (32..62, etc.).
+  const totalColumnsCount = useMemo(() => {
+    const savedCount = savedSubjectSessions.length;
+    const hasActiveInSaved = savedSubjectSessions.some((s) => s.id === recordId);
+    const mergedCount = recordId && date && !hasActiveInSaved ? savedCount + 1 : savedCount;
+    const minForFullSheet =
+      savedCount > 0 && savedCount % COLUMNS_PER_SHEET === 0 ? savedCount + 1 : savedCount;
+    const needed = Math.max(COLUMNS_PER_SHEET, mergedCount, minForFullSheet);
+    return Math.ceil(needed / COLUMNS_PER_SHEET) * COLUMNS_PER_SHEET;
+  }, [savedSubjectSessions, recordId, date]);
 
-  // Build up to 31 chronological session columns (saved + live preview for current input date)
-  const columnSessions = useMemo<Array<ColumnSession | null>>(() => {
+  const allColumnNumbers = useMemo(
+    () => Array.from({ length: totalColumnsCount }, (_, i) => i + 1),
+    [totalColumnsCount]
+  );
+
+  // Build chronological session columns across all sheets (saved + live preview for current input date)
+  const allColumnSessions = useMemo<Array<ColumnSession | null>>(() => {
     const merged: Array<{
       recordId: string;
       date: string;
@@ -306,7 +323,7 @@ export function AttendanceView({ initialIntent }: AttendanceViewProps) {
     }));
 
     const hasActiveInSaved = merged.some((m) => m.recordId === recordId);
-    if (recordId && date && !hasActiveInSaved && merged.length < 31) {
+    if (recordId && date && !hasActiveInSaved) {
       merged.push({
         recordId,
         date,
@@ -316,10 +333,9 @@ export function AttendanceView({ initialIntent }: AttendanceViewProps) {
     }
 
     merged.sort((a, b) => a.date.localeCompare(b.date) || a.periodSlot - b.periodSlot);
-    const capped = merged.slice(0, 31);
 
-    return columnNumbers.map((colNum) => {
-      const item = capped[colNum - 1];
+    return allColumnNumbers.map((colNum) => {
+      const item = merged[colNum - 1];
       if (!item) return null;
       return {
         colIndex: colNum,
@@ -331,72 +347,87 @@ export function AttendanceView({ initialIntent }: AttendanceViewProps) {
         isActive: item.recordId === recordId,
       };
     });
-  }, [savedSubjectSessions, recordId, date, periodSlot, columnNumbers]);
+  }, [savedSubjectSessions, recordId, date, periodSlot, allColumnNumbers]);
 
-  const columnDates = useMemo(
-    () => columnSessions.map((col) => col?.dayMonthLabel || ''),
-    [columnSessions]
-  );
-
-  // Build per-student matrix rows matching the official 1-31 sheet
-  const sheetRows = useMemo<MonthlyAttendanceExportRow[]>(() => {
+  // Split into 31-column register sheets: Sheet 1 (1-31), Sheet 2 (32-62), Sheet 3 (63-93), etc.
+  const attendanceSheets = useMemo(() => {
     const draftMap = new Map(rows.map((r) => [r.studentId, r]));
+    const sheetCount = Math.max(1, Math.ceil(allColumnNumbers.length / COLUMNS_PER_SHEET));
 
-    return classStudents.map((st) => {
-      const days: Record<number, string> = {};
-      const notesList: string[] = [];
+    return Array.from({ length: sheetCount }, (_, sheetIdx) => {
+      const startOffset = sheetIdx * COLUMNS_PER_SHEET;
+      const colStart = startOffset + 1;
+      const colEnd = startOffset + COLUMNS_PER_SHEET;
+      const colNumbers = allColumnNumbers.slice(startOffset, startOffset + COLUMNS_PER_SHEET);
+      const colSessions = allColumnSessions.slice(startOffset, startOffset + COLUMNS_PER_SHEET);
+      const columnDates = colSessions.map((col) => col?.dayMonthLabel || '');
 
-      for (const col of columnSessions) {
-        if (!col) continue;
-        let status: AttendanceStatus | '' = '';
-        let note = '';
+      const sheetRows: MonthlyAttendanceExportRow[] = classStudents.map((st) => {
+        const days: Record<number, string> = {};
+        const notesList: string[] = [];
 
-        if (col.isActive && (col.isSaved || draftDirty)) {
-          const draft = draftMap.get(st.id);
-          if (draft) {
-            status = draft.status;
-            note = draft.note.trim();
+        for (const col of colSessions) {
+          if (!col) continue;
+          let status: AttendanceStatus | '' = '';
+          let note = '';
+
+          if (col.isActive && (col.isSaved || draftDirty)) {
+            const draft = draftMap.get(st.id);
+            if (draft) {
+              status = draft.status;
+              note = draft.note.trim();
+            }
+          } else if (col.isSaved) {
+            const savedEntry = (entriesByRecord[col.recordId] || []).find(
+              (e) => e.studentId === st.id
+            );
+            if (savedEntry) {
+              status = savedEntry.status;
+              note = (savedEntry.note || '').trim();
+            }
           }
-        } else if (col.isSaved) {
-          const savedEntry = (entriesByRecord[col.recordId] || []).find(
-            (e) => e.studentId === st.id
-          );
-          if (savedEntry) {
-            status = savedEntry.status;
-            note = (savedEntry.note || '').trim();
+
+          if (status) {
+            days[col.colIndex] = status;
+          }
+          if (note) {
+            notesList.push(`${col.dayMonthLabel}: ${note}`);
           }
         }
 
-        if (status) {
-          days[col.colIndex] = status;
+        let totalS = 0;
+        let totalI = 0;
+        let totalA = 0;
+        for (let c = colStart; c <= colEnd; c++) {
+          if (days[c] === 'S') totalS += 1;
+          else if (days[c] === 'I') totalI += 1;
+          else if (days[c] === 'A') totalA += 1;
         }
-        if (note) {
-          notesList.push(`${col.dayMonthLabel}: ${note}`);
-        }
-      }
 
-      let totalS = 0;
-      let totalI = 0;
-      let totalA = 0;
-      for (let c = 1; c <= 31; c++) {
-        if (days[c] === 'S') totalS += 1;
-        else if (days[c] === 'I') totalI += 1;
-        else if (days[c] === 'A') totalA += 1;
-      }
+        return {
+          nis: st.nis,
+          nisn: st.nisn || '',
+          name: st.name,
+          gender: st.gender,
+          days,
+          totalS,
+          totalI,
+          totalA,
+          note: notesList.join('; '),
+        };
+      });
 
       return {
-        nis: st.nis,
-        nisn: st.nisn || '',
-        name: st.name,
-        gender: st.gender,
-        days,
-        totalS,
-        totalI,
-        totalA,
-        note: notesList.join('; '),
+        sheetNumber: sheetIdx + 1,
+        colStart,
+        colEnd,
+        colNumbers,
+        colSessions,
+        columnDates,
+        sheetRows,
       };
     });
-  }, [classStudents, columnSessions, entriesByRecord, rows, draftDirty]);
+  }, [allColumnNumbers, allColumnSessions, classStudents, entriesByRecord, rows, draftDirty]);
 
   const recentSessions = useMemo(
     () =>
@@ -450,11 +481,14 @@ export function AttendanceView({ initialIntent }: AttendanceViewProps) {
                 semester: settings.semester,
                 schoolName: settings.schoolName,
                 academicYear: settings.academicYear,
-                columnDates,
-                monthlyRows: sheetRows,
+                sheets: attendanceSheets.map((s) => ({
+                  colStart: s.colStart,
+                  columnDates: s.columnDates,
+                  monthlyRows: s.sheetRows,
+                })),
               })
             }
-            disabled={sheetRows.length === 0}
+            disabled={classStudents.length === 0}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md transition-colors disabled:opacity-50 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
@@ -462,11 +496,35 @@ export function AttendanceView({ initialIntent }: AttendanceViewProps) {
           </button>
           <button
             type="button"
-            onClick={triggerOfficialPrint}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md transition-colors cursor-pointer"
+            onClick={() => {
+              if (classStudents.length === 0 || exportingPdf) return;
+              setExportingPdf(true);
+              try {
+                exportAttendanceToPdf({
+                  schoolName: settings.schoolName,
+                  academicYear: settings.academicYear,
+                  semester: settings.semester,
+                  className: currentClass?.name || 'Kelas',
+                  subjectName: currentSubject?.name || 'Mapel',
+                  principalName: settings.principalName,
+                  principalNip: settings.principalNip,
+                  teacherName: activeTeacherName,
+                  teacherNip: activeTeacherNip,
+                  sheets: attendanceSheets.map((s) => ({
+                    colStart: s.colStart,
+                    columnDates: s.columnDates,
+                    monthlyRows: s.sheetRows,
+                  })),
+                });
+              } finally {
+                setExportingPdf(false);
+              }
+            }}
+            disabled={classStudents.length === 0 || exportingPdf}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md transition-colors disabled:opacity-50 cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
-            Cetak / PDF
+            {exportingPdf ? 'Membuat PDF...' : 'Cetak / PDF'}
           </button>
         </div>
       </div>
@@ -512,7 +570,7 @@ export function AttendanceView({ initialIntent }: AttendanceViewProps) {
           <div className="text-xs text-slate-500 tabular-nums">
             {loadingSheet
               ? 'Memuat pertemuan...'
-              : `${savedSubjectSessions.length} / 31 pertemuan tersimpan`}
+              : `${savedSubjectSessions.length} pertemuan tersimpan (${attendanceSheets.length} lembar)`}
           </div>
         </div>
       </div>
@@ -697,190 +755,204 @@ export function AttendanceView({ initialIntent }: AttendanceViewProps) {
         </div>
       )}
 
-      {/* Official Per-Class Attendance Register Sheet (Matching Excel Screenshot Layout) */}
-      <div className="print-container bg-white border border-slate-300 shadow-sm rounded-sm p-4 sm:p-6">
-        {/* Centered Header */}
-        <div className="text-center font-bold uppercase text-slate-900 leading-tight mb-4">
-          <div className="text-sm sm:text-base tracking-wide">DAFTAR HADIR SISWA</div>
-          <div className="text-xs sm:text-sm mt-0.5">
-            {(settings.schoolName || 'UPT SMP NEGERI 2 AMBARAWA').toUpperCase()}
-          </div>
-          <div className="text-xs sm:text-sm mt-0.5">
-            TAHUN AJARAN {settings.academicYear}
-          </div>
-        </div>
+      {/* Official Per-Class Attendance Register Sheets (31 columns per sheet: 1-31, 32-62, etc.) */}
+      <div className="space-y-6">
+        {attendanceSheets.map((sheet) => (
+          <div
+            key={`attendance-sheet-${sheet.sheetNumber}`}
+            className={`print-container bg-white border border-slate-300 shadow-sm rounded-sm p-4 sm:p-6 ${
+              sheet.sheetNumber > 1 ? 'print:break-before-page' : ''
+            }`}
+          >
+            {/* Centered Header */}
+            <div className="text-center font-bold uppercase text-slate-900 leading-tight mb-4">
+              <div className="text-sm sm:text-base tracking-wide">DAFTAR HADIR SISWA</div>
+              <div className="text-xs sm:text-sm mt-0.5">
+                {(settings.schoolName || 'UPT SMP NEGERI 2 AMBARAWA').toUpperCase()}
+              </div>
+              <div className="text-xs sm:text-sm mt-0.5">
+                TAHUN AJARAN {settings.academicYear}
+              </div>
+            </div>
 
-        {/* Metadata Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-1 text-[11px] sm:text-xs font-bold uppercase text-slate-900 mb-2">
-          <div>
-            MATA PELAJARAN : {(currentSubject?.name || '-').toUpperCase()}
-          </div>
-          <div>SEMESTER : {settings.semester.toUpperCase()}</div>
-          <div>KELAS {(currentClass?.name || '-').toUpperCase()}</div>
-        </div>
+            {/* Metadata Strip */}
+            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-1 text-[11px] sm:text-xs font-bold uppercase text-slate-900 mb-2">
+              <div>
+                MATA PELAJARAN : {(currentSubject?.name || '-').toUpperCase()}
+              </div>
+              <div>SEMESTER : {settings.semester.toUpperCase()}</div>
+              <div>
+                KELAS {(currentClass?.name || '-').toUpperCase()}
+                {attendanceSheets.length > 1
+                  ? ` · LEMBAR ${sheet.sheetNumber} (PERTEMUAN ${sheet.colStart}–${sheet.colEnd})`
+                  : ''}
+              </div>
+            </div>
 
-        {/* 1-31 Pertemuan Register Table */}
-        <div className="w-full overflow-x-auto">
-          <table className="attendance-ledger-table min-w-full border-collapse border border-slate-900 text-[11px] text-slate-900">
-            <thead>
-              <tr className="bg-slate-50 font-bold text-center">
-                <th rowSpan={2} className="border border-slate-900 px-1.5 py-1 w-8">
-                  NO
-                </th>
-                <th colSpan={2} className="border border-slate-900 px-1.5 py-1">
-                  NOMOR INDUK
-                </th>
-                <th rowSpan={2} className="border border-slate-900 px-2 py-1 min-w-[165px]">
-                  NAMA
-                </th>
-                <th rowSpan={2} className="border border-slate-900 px-1 py-1 w-8">
-                  L/P
-                </th>
-                {columnNumbers.map((colNum) => {
-                  const col = columnSessions[colNum - 1];
-                  const isActiveCol = col?.isActive;
-                  return (
-                    <th
-                      key={`col-top-${colNum}`}
-                      onClick={() => handleClickColumn(col)}
-                      title={
-                        col
-                          ? `Pertemuan ${colNum} (${col.dayMonthLabel}) — klik untuk lihat/edit`
-                          : `Pertemuan ${colNum} — klik untuk isi tanggal & presensi`
-                      }
-                      className={`border border-slate-900 px-0.5 py-1 min-w-[28px] select-none cursor-pointer hover:bg-teal-100 ${
-                        isActiveCol ? 'bg-teal-200/80 text-teal-950' : ''
-                      }`}
-                    >
-                      {colNum}
+            {/* 31-Column Pertemuan Register Table */}
+            <div className="w-full overflow-x-auto">
+              <table className="attendance-ledger-table min-w-full border-collapse border border-slate-900 text-[11px] text-slate-900">
+                <thead>
+                  <tr className="bg-slate-50 font-bold text-center">
+                    <th rowSpan={2} className="border border-slate-900 px-1.5 py-1 w-8">
+                      NO
                     </th>
-                  );
-                })}
-                <th colSpan={3} className="border border-slate-900 px-1.5 py-1">
-                  JUMLAH
-                </th>
-                <th rowSpan={2} className="border border-slate-900 px-2 py-1 min-w-[90px]">
-                  KET
-                </th>
-              </tr>
-              <tr className="bg-slate-50 font-bold text-center text-[10px]">
-                <th className="border border-slate-900 px-1.5 py-0.5 min-w-[50px]">NIS</th>
-                <th className="border border-slate-900 px-1.5 py-0.5 min-w-[90px]">NISN</th>
-                {columnNumbers.map((colNum) => {
-                  const col = columnSessions[colNum - 1];
-                  const isActiveCol = col?.isActive;
-                  return (
-                    <th
-                      key={`col-date-${colNum}`}
-                      onClick={() => handleClickColumn(col)}
-                      className={`border border-slate-900 px-0.5 py-0.5 font-mono text-[9.5px] whitespace-nowrap cursor-pointer ${
-                        isActiveCol
-                          ? 'bg-teal-100 text-teal-950 font-bold'
-                          : col?.isSaved
-                            ? 'text-slate-900 font-semibold hover:bg-teal-50'
-                            : 'text-slate-400 hover:bg-teal-50'
-                      }`}
-                    >
-                      {col?.dayMonthLabel || ''}
+                    <th colSpan={2} className="border border-slate-900 px-1.5 py-1">
+                      NOMOR INDUK
                     </th>
-                  );
-                })}
-                <th className="border border-slate-900 px-1 py-0.5 w-6">S</th>
-                <th className="border border-slate-900 px-1 py-0.5 w-6">I</th>
-                <th className="border border-slate-900 px-1 py-0.5 w-6">A</th>
-              </tr>
-            </thead>
-            <tbody className="tabular-nums">
-              {sheetRows.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={40}
-                    className="border border-slate-900 py-8 px-4 text-center text-slate-500"
-                  >
-                    Belum ada siswa aktif pada kelas {currentClass?.name || '-'}.
-                  </td>
-                </tr>
-              ) : (
-                sheetRows.map((row, idx) => (
-                  <tr key={`${row.nis}-${idx}`} className="hover:bg-slate-50/70">
-                    <td className="border border-slate-900 px-1.5 py-1 text-center">
-                      {idx + 1}
-                    </td>
-                    <td className="border border-slate-900 px-1.5 py-1 font-mono text-center whitespace-nowrap">
-                      {row.nis}
-                    </td>
-                    <td className="border border-slate-900 px-1.5 py-1 font-mono text-center whitespace-nowrap">
-                      {row.nisn || ''}
-                    </td>
-                    <td className="border border-slate-900 px-2 py-1 font-medium uppercase whitespace-nowrap">
-                      {row.name}
-                    </td>
-                    <td className="border border-slate-900 px-1 py-1 text-center font-medium">
-                      {row.gender}
-                    </td>
-                    {columnNumbers.map((colNum) => {
-                      const col = columnSessions[colNum - 1];
-                      const code = row.days[colNum] || '';
-                      let cellStyle = '';
-                      if (code === 'S') {
-                        cellStyle = 'bg-sky-50 text-sky-800 font-bold';
-                      } else if (code === 'I') {
-                        cellStyle = 'bg-amber-50 text-amber-800 font-bold';
-                      } else if (code === 'A') {
-                        cellStyle = 'bg-rose-50 text-rose-700 font-bold';
-                      } else if (code === 'H') {
-                        cellStyle = 'text-emerald-800 font-semibold';
-                      } else if (col?.isActive) {
-                        cellStyle = 'bg-teal-50/50';
-                      }
+                    <th rowSpan={2} className="border border-slate-900 px-2 py-1 min-w-[165px]">
+                      NAMA
+                    </th>
+                    <th rowSpan={2} className="border border-slate-900 px-1 py-1 w-8">
+                      L/P
+                    </th>
+                    {sheet.colNumbers.map((colNum, localIdx) => {
+                      const col = sheet.colSessions[localIdx];
+                      const isActiveCol = col?.isActive;
                       return (
-                        <td
-                          key={`cell-${idx}-${colNum}`}
+                        <th
+                          key={`col-top-${colNum}`}
                           onClick={() => handleClickColumn(col)}
-                          className={`border border-slate-900 px-0.5 py-1 text-center cursor-pointer ${cellStyle}`}
+                          title={
+                            col
+                              ? `Pertemuan ${colNum} (${col.dayMonthLabel}) — klik untuk lihat/edit`
+                              : `Pertemuan ${colNum} — klik untuk isi tanggal & presensi`
+                          }
+                          className={`border border-slate-900 px-0.5 py-1 min-w-[28px] select-none cursor-pointer hover:bg-teal-100 ${
+                            isActiveCol ? 'bg-teal-200/80 text-teal-950' : ''
+                          }`}
                         >
-                          {code}
-                        </td>
+                          {colNum}
+                        </th>
                       );
                     })}
-                    <td className="border border-slate-900 px-1 py-1 text-center font-semibold text-sky-800">
-                      {row.totalS > 0 ? row.totalS : ''}
-                    </td>
-                    <td className="border border-slate-900 px-1 py-1 text-center font-semibold text-amber-800">
-                      {row.totalI > 0 ? row.totalI : ''}
-                    </td>
-                    <td className="border border-slate-900 px-1 py-1 text-center font-semibold text-rose-700">
-                      {row.totalA > 0 ? row.totalA : ''}
-                    </td>
-                    <td className="border border-slate-900 px-1.5 py-1 text-[10px]">
-                      {row.note}
-                    </td>
+                    <th colSpan={3} className="border border-slate-900 px-1.5 py-1">
+                      JUMLAH
+                    </th>
+                    <th rowSpan={2} className="border border-slate-900 px-2 py-1 min-w-[90px]">
+                      KET
+                    </th>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+                  <tr className="bg-slate-50 font-bold text-center text-[10px]">
+                    <th className="border border-slate-900 px-1.5 py-0.5 min-w-[50px]">NIS</th>
+                    <th className="border border-slate-900 px-1.5 py-0.5 min-w-[90px]">NISN</th>
+                    {sheet.colNumbers.map((colNum, localIdx) => {
+                      const col = sheet.colSessions[localIdx];
+                      const isActiveCol = col?.isActive;
+                      return (
+                        <th
+                          key={`col-date-${colNum}`}
+                          onClick={() => handleClickColumn(col)}
+                          className={`border border-slate-900 px-0.5 py-0.5 font-mono text-[9.5px] whitespace-nowrap cursor-pointer ${
+                            isActiveCol
+                              ? 'bg-teal-100 text-teal-950 font-bold'
+                              : col?.isSaved
+                                ? 'text-slate-900 font-semibold hover:bg-teal-50'
+                                : 'text-slate-400 hover:bg-teal-50'
+                          }`}
+                        >
+                          {col?.dayMonthLabel || ''}
+                        </th>
+                      );
+                    })}
+                    <th className="border border-slate-900 px-1 py-0.5 w-6">S</th>
+                    <th className="border border-slate-900 px-1 py-0.5 w-6">I</th>
+                    <th className="border border-slate-900 px-1 py-0.5 w-6">A</th>
+                  </tr>
+                </thead>
+                <tbody className="tabular-nums">
+                  {sheet.sheetRows.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={40}
+                        className="border border-slate-900 py-8 px-4 text-center text-slate-500"
+                      >
+                        Belum ada siswa aktif pada kelas {currentClass?.name || '-'}.
+                      </td>
+                    </tr>
+                  ) : (
+                    sheet.sheetRows.map((row, idx) => (
+                      <tr key={`${sheet.sheetNumber}-${row.nis}-${idx}`} className="hover:bg-slate-50/70">
+                        <td className="border border-slate-900 px-1.5 py-1 text-center">
+                          {idx + 1}
+                        </td>
+                        <td className="border border-slate-900 px-1.5 py-1 font-mono text-center whitespace-nowrap">
+                          {row.nis}
+                        </td>
+                        <td className="border border-slate-900 px-1.5 py-1 font-mono text-center whitespace-nowrap">
+                          {row.nisn || ''}
+                        </td>
+                        <td className="border border-slate-900 px-2 py-1 font-medium uppercase whitespace-nowrap">
+                          {row.name}
+                        </td>
+                        <td className="border border-slate-900 px-1 py-1 text-center font-medium">
+                          {row.gender}
+                        </td>
+                        {sheet.colNumbers.map((colNum, localIdx) => {
+                          const col = sheet.colSessions[localIdx];
+                          const code = row.days[colNum] || '';
+                          let cellStyle = '';
+                          if (code === 'S') {
+                            cellStyle = 'bg-sky-50 text-sky-800 font-bold';
+                          } else if (code === 'I') {
+                            cellStyle = 'bg-amber-50 text-amber-800 font-bold';
+                          } else if (code === 'A') {
+                            cellStyle = 'bg-rose-50 text-rose-700 font-bold';
+                          } else if (code === 'H') {
+                            cellStyle = 'text-emerald-800 font-semibold';
+                          } else if (col?.isActive) {
+                            cellStyle = 'bg-teal-50/50';
+                          }
+                          return (
+                            <td
+                              key={`cell-${sheet.sheetNumber}-${idx}-${colNum}`}
+                              onClick={() => handleClickColumn(col)}
+                              className={`border border-slate-900 px-0.5 py-1 text-center cursor-pointer ${cellStyle}`}
+                            >
+                              {code}
+                            </td>
+                          );
+                        })}
+                        <td className="border border-slate-900 px-1 py-1 text-center font-semibold text-sky-800">
+                          {row.totalS > 0 ? row.totalS : ''}
+                        </td>
+                        <td className="border border-slate-900 px-1 py-1 text-center font-semibold text-amber-800">
+                          {row.totalI > 0 ? row.totalI : ''}
+                        </td>
+                        <td className="border border-slate-900 px-1 py-1 text-center font-semibold text-rose-700">
+                          {row.totalA > 0 ? row.totalA : ''}
+                        </td>
+                        <td className="border border-slate-900 px-1.5 py-1 text-[10px]">
+                          {row.note}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
 
-        {/* Official Signature Footer */}
-        <div className="mt-6 grid grid-cols-2 gap-8 text-xs text-slate-900">
-          <div className="pl-2 sm:pl-6">
-            <p>Mengetahui,</p>
-            <p>Kepala Sekolah</p>
-            <div className="h-14" />
-            <p className="font-bold underline">
-              {settings.principalName || '........................................'}
-            </p>
-            <p>NIP. {settings.principalNip || '-'}</p>
+            {/* Official Signature Footer */}
+            <div className="mt-6 grid grid-cols-2 gap-8 text-xs text-slate-900">
+              <div className="pl-2 sm:pl-6">
+                <p>Mengetahui,</p>
+                <p>Kepala Sekolah</p>
+                <div className="h-14" />
+                <p className="font-bold underline">
+                  {settings.principalName || '........................................'}
+                </p>
+                <p>NIP. {settings.principalNip || '-'}</p>
+              </div>
+              <div className="pl-2 sm:pl-16">
+                <p>&nbsp;</p>
+                <p>Guru Mata Pelajaran</p>
+                <div className="h-14" />
+                <p className="font-bold underline">{activeTeacherName || '-'}</p>
+                <p>NIP. {activeTeacherNip || '-'}</p>
+              </div>
+            </div>
           </div>
-          <div className="pl-2 sm:pl-16">
-            <p>&nbsp;</p>
-            <p>Guru Mata Pelajaran</p>
-            <div className="h-14" />
-            <p className="font-bold underline">{activeTeacherName || '-'}</p>
-            <p>NIP. {activeTeacherNip || '-'}</p>
-          </div>
-        </div>
+        ))}
       </div>
 
       {/* Recent Sessions Quick Jump */}

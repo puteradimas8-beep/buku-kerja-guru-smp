@@ -41,7 +41,7 @@ export function AdminMonitoringView() {
             profile?.displayName || 'ISTANTO, S.Pd.',
             firebaseUser.email || undefined
           ) || 'ISTANTO, S.Pd.',
-        adminEmail: firebaseUser.email || 'istanto60@guru.smp.belajar.id',
+        adminEmail: firebaseUser.email || 'puteradimas8@gmail.com',
         teacherId: targetTeacherId,
       });
       setSeedSuccess(

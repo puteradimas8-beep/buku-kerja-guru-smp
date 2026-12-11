@@ -2,11 +2,13 @@ import {
   collection,
   doc,
   getDocs,
+  query,
   serverTimestamp,
+  where,
   writeBatch,
   type WriteBatch,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { db, handleFirestoreError, OperationType } from './firebase';
 import { clampScore, clampStr, MAX_LENGTHS, SCHOOL_ID } from './validation';
 
 export interface BackupSummaryCounts {
@@ -61,6 +63,20 @@ function stripTimestamps(data: Record<string, unknown>): Record<string, unknown>
   return out;
 }
 
+async function safeGetDocs(
+  colName: string,
+  schoolScoped: boolean
+) {
+  try {
+    const colRef = collection(db, colName);
+    return await getDocs(
+      schoolScoped ? query(colRef, where('schoolId', '==', SCHOOL_ID)) : colRef
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, colName);
+  }
+}
+
 export async function exportFullBackupJson(): Promise<BackupSummaryCounts> {
   const [
     settingsSnap,
@@ -78,43 +94,49 @@ export async function exportFullBackupJson(): Promise<BackupSummaryCounts> {
     attSnap,
     formSnap,
   ] = await Promise.all([
-    getDocs(collection(db, 'schoolSettings')),
-    getDocs(collection(db, 'classes')),
-    getDocs(collection(db, 'subjects')),
-    getDocs(collection(db, 'teachers')),
-    getDocs(collection(db, 'teacherBindings')),
-    getDocs(collection(db, 'students')),
-    getDocs(collection(db, 'schedules')),
-    getDocs(collection(db, 'academicEvents')),
-    getDocs(collection(db, 'curriculumItems')),
-    getDocs(collection(db, 'curriculumProgress')),
-    getDocs(collection(db, 'journals')),
-    getDocs(collection(db, 'studentGrades')),
-    getDocs(collection(db, 'attendanceRecords')),
-    getDocs(collection(db, 'formativeSessions')),
+    safeGetDocs('schoolSettings', true),
+    safeGetDocs('classes', true),
+    safeGetDocs('subjects', true),
+    safeGetDocs('teachers', true),
+    safeGetDocs('teacherBindings', false),
+    safeGetDocs('students', true),
+    safeGetDocs('schedules', true),
+    safeGetDocs('academicEvents', true),
+    safeGetDocs('curriculumItems', true),
+    safeGetDocs('curriculumProgress', true),
+    safeGetDocs('journals', false),
+    safeGetDocs('studentGrades', false),
+    safeGetDocs('attendanceRecords', false),
+    safeGetDocs('formativeSessions', false),
   ]);
 
   const attendanceRecords = await Promise.all(
     attSnap.docs.map(async (d) => {
-      const entriesSnap = await getDocs(
-        collection(db, 'attendanceRecords', d.id, 'entries')
-      );
-      return {
-        record: stripTimestamps(d.data()),
-        entries: entriesSnap.docs.map((e) => stripTimestamps(e.data())),
-      };
+      const path = `attendanceRecords/${d.id}/entries`;
+      try {
+        const entriesSnap = await getDocs(collection(db, path));
+        return {
+          record: stripTimestamps(d.data()),
+          entries: entriesSnap.docs.map((e) => stripTimestamps(e.data())),
+        };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, path);
+      }
     })
   );
 
   const formativeSessions = await Promise.all(
     formSnap.docs.map(async (d) => {
-      const entriesSnap = await getDocs(
-        collection(db, 'formativeSessions', d.id, 'entries')
-      );
-      return {
-        session: stripTimestamps(d.data()),
-        entries: entriesSnap.docs.map((e) => stripTimestamps(e.data())),
-      };
+      const path = `formativeSessions/${d.id}/entries`;
+      try {
+        const entriesSnap = await getDocs(collection(db, path));
+        return {
+          session: stripTimestamps(d.data()),
+          entries: entriesSnap.docs.map((e) => stripTimestamps(e.data())),
+        };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, path);
+      }
     })
   );
 
@@ -170,6 +192,15 @@ export async function exportFullBackupJson(): Promise<BackupSummaryCounts> {
 class BatchQueue {
   private batch: WriteBatch = writeBatch(db);
   private count = 0;
+  private stageLabel: string;
+
+  constructor(stageLabel: string) {
+    this.stageLabel = stageLabel;
+  }
+
+  setStageLabel(label: string) {
+    this.stageLabel = label;
+  }
 
   set(ref: ReturnType<typeof doc>, data: Record<string, unknown>, merge = false) {
     if (merge) {
@@ -185,7 +216,13 @@ class BatchQueue {
     this.count += 1;
   }
 
-  async flushIfNeeded(threshold = 320): Promise<void> {
+  async ensureCapacity(needed: number): Promise<void> {
+    if (this.count > 0 && this.count + needed >= 40) {
+      await this.flush();
+    }
+  }
+
+  async flushIfNeeded(threshold = 40): Promise<void> {
     if (this.count >= threshold) {
       await this.flush();
     }
@@ -193,9 +230,13 @@ class BatchQueue {
 
   async flush(): Promise<void> {
     if (this.count === 0) return;
-    await this.batch.commit();
-    this.batch = writeBatch(db);
-    this.count = 0;
+    try {
+      await this.batch.commit();
+      this.batch = writeBatch(db);
+      this.count = 0;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, this.stageLabel);
+    }
   }
 }
 
@@ -226,19 +267,19 @@ export async function importFullBackupJson(
     existingAttSnap,
     existingFormSnap,
   ] = await Promise.all([
-    getDocs(collection(db, 'classes')),
-    getDocs(collection(db, 'subjects')),
-    getDocs(collection(db, 'teachers')),
-    getDocs(collection(db, 'teacherBindings')),
-    getDocs(collection(db, 'students')),
-    getDocs(collection(db, 'schedules')),
-    getDocs(collection(db, 'academicEvents')),
-    getDocs(collection(db, 'curriculumItems')),
-    getDocs(collection(db, 'curriculumProgress')),
-    getDocs(collection(db, 'journals')),
-    getDocs(collection(db, 'studentGrades')),
-    getDocs(collection(db, 'attendanceRecords')),
-    getDocs(collection(db, 'formativeSessions')),
+    safeGetDocs('classes', true),
+    safeGetDocs('subjects', true),
+    safeGetDocs('teachers', true),
+    safeGetDocs('teacherBindings', false),
+    safeGetDocs('students', true),
+    safeGetDocs('schedules', true),
+    safeGetDocs('academicEvents', true),
+    safeGetDocs('curriculumItems', true),
+    safeGetDocs('curriculumProgress', true),
+    safeGetDocs('journals', false),
+    safeGetDocs('studentGrades', false),
+    safeGetDocs('attendanceRecords', false),
+    safeGetDocs('formativeSessions', false),
   ]);
 
   const toMap = (snap: typeof existingClassesSnap) => {
@@ -262,7 +303,7 @@ export async function importFullBackupJson(
   const existingForm = toMap(existingFormSnap);
 
   // Stage 1: Independent master collections (schoolSettings, classes, subjects, teachers, academicEvents)
-  const stage1 = new BatchQueue();
+  const stage1 = new BatchQueue('backup_restore/stage1_master');
 
   for (const raw of cols.schoolSettings || []) {
     const docId = typeof raw.id === 'string' && raw.id ? raw.id : 'default';
@@ -326,12 +367,16 @@ export async function importFullBackupJson(
     if (!id) continue;
     validSubjectIds.add(id);
     const prev = existingSubjects.get(id);
+    const baseKkm = clampScore(Number(raw.kkm ?? 75));
     const payload: Record<string, unknown> = {
       id,
       schoolId: SCHOOL_ID,
       code: clampStr(String(raw.code || 'MP').toUpperCase(), MAX_LENGTHS.SUBJECT_CODE),
       name: clampStr(String(raw.name || 'Mata Pelajaran'), MAX_LENGTHS.SUBJECT_NAME),
-      kkm: clampScore(Number(raw.kkm ?? 75)),
+      kkm: baseKkm,
+      kkmGrade7: clampScore(Number(raw.kkmGrade7 ?? baseKkm)),
+      kkmGrade8: clampScore(Number(raw.kkmGrade8 ?? baseKkm)),
+      kkmGrade9: clampScore(Number(raw.kkmGrade9 ?? baseKkm)),
       hoursPerWeek: Math.max(1, Math.min(20, Number(raw.hoursPerWeek ?? 2))),
       updatedAt: serverTimestamp(),
     };
@@ -402,7 +447,7 @@ export async function importFullBackupJson(
   await stage1.flush();
 
   // Stage 2: Dependent master collections (teacherBindings, students, schedules, curriculumItems)
-  const stage2 = new BatchQueue();
+  const stage2 = new BatchQueue('backup_restore/stage2_teacherBindings');
 
   for (const raw of cols.teacherBindings || []) {
     const id = String(raw.id || '');
@@ -421,9 +466,11 @@ export async function importFullBackupJson(
     } else {
       stage2.set(doc(db, 'teacherBindings', id), { ...payload, createdAt: serverTimestamp() });
     }
-    await stage2.flushIfNeeded();
+    await stage2.flushIfNeeded(40);
   }
+  await stage2.flush();
 
+  stage2.setStageLabel('backup_restore/stage2_students');
   const validStudentIds = new Set<string>(existingStudents.keys());
   let restoredStudentsCount = 0;
   for (const raw of cols.students || []) {
@@ -451,8 +498,11 @@ export async function importFullBackupJson(
     } else {
       stage2.set(doc(db, 'students', id), { ...payload, createdAt: serverTimestamp() });
     }
-    await stage2.flushIfNeeded();
+    await stage2.flushIfNeeded(40);
   }
+  await stage2.flush();
+
+  stage2.setStageLabel('backup_restore/stage2_schedules');
 
   let restoredSchedulesCount = 0;
   for (const raw of cols.schedules || []) {
@@ -490,9 +540,11 @@ export async function importFullBackupJson(
     } else {
       stage2.set(doc(db, 'schedules', id), { ...payload, createdAt: serverTimestamp() });
     }
-    await stage2.flushIfNeeded();
+    await stage2.flushIfNeeded(40);
   }
+  await stage2.flush();
 
+  stage2.setStageLabel('backup_restore/stage2_curriculumItems');
   let restoredCurrItemsCount = 0;
   for (const raw of cols.curriculumItems || []) {
     const id = String(raw.id || '');
@@ -527,7 +579,7 @@ export async function importFullBackupJson(
   await stage2.flush();
 
   // Stage 3: Progress, Journals, StudentGrades
-  const stage3 = new BatchQueue();
+  const stage3 = new BatchQueue('backup_restore/stage3_curriculumProgress');
 
   let restoredCurrProgCount = 0;
   for (const raw of cols.curriculumProgress || []) {
@@ -555,9 +607,11 @@ export async function importFullBackupJson(
     } else {
       stage3.set(doc(db, 'curriculumProgress', id), { ...payload, createdAt: serverTimestamp() });
     }
-    await stage3.flushIfNeeded();
+    await stage3.flushIfNeeded(40);
   }
+  await stage3.flush();
 
+  stage3.setStageLabel('backup_restore/stage3_journals');
   let restoredJournalsCount = 0;
   for (const raw of cols.journals || []) {
     const id = String(raw.id || '');
@@ -600,9 +654,11 @@ export async function importFullBackupJson(
     } else {
       stage3.set(doc(db, 'journals', id), { ...payload, createdAt: serverTimestamp() });
     }
-    await stage3.flushIfNeeded();
+    await stage3.flushIfNeeded(40);
   }
+  await stage3.flush();
 
+  stage3.setStageLabel('backup_restore/stage3_studentGrades');
   let restoredGradesCount = 0;
   for (const raw of cols.studentGrades || []) {
     const id = String(raw.id || '');
@@ -654,8 +710,8 @@ export async function importFullBackupJson(
 
   await stage3.flush();
 
-  // Stage 4: Attendance records + atomic entries
-  const stage4 = new BatchQueue();
+  // Stage 4: Attendance records + atomic entries (commit headers first, then entries in chunks of 40)
+  const stage4 = new BatchQueue('backup_restore/stage4_attendance_headers');
   let restoredAttCount = 0;
 
   for (const item of cols.attendanceRecords || []) {
@@ -694,6 +750,20 @@ export async function importFullBackupJson(
     } else {
       stage4.set(doc(db, 'attendanceRecords', id), { ...payload, createdAt: serverTimestamp() });
     }
+    await stage4.flushIfNeeded(40);
+  }
+  await stage4.flush();
+
+  stage4.setStageLabel('backup_restore/stage4_attendance_entries');
+  for (const item of cols.attendanceRecords || []) {
+    const rec = item.record;
+    const entries = item.entries || [];
+    const id = String(rec?.id || '');
+    const classId = String(rec?.classId || '');
+    const subjectId = String(rec?.subjectId || '');
+    if (!id || !validClassIds.has(classId) || !validSubjectIds.has(subjectId)) continue;
+    const prev = existingAtt.get(id);
+    const authorUid = prev ? String(prev.authorUid || currentUid) : currentUid;
 
     for (const ent of entries) {
       const studentId = String(ent.studentId || '');
@@ -708,14 +778,13 @@ export async function importFullBackupJson(
         authorUid,
         updatedAt: serverTimestamp(),
       });
+      await stage4.flushIfNeeded(40);
     }
-
-    await stage4.flushIfNeeded(250);
   }
   await stage4.flush();
 
-  // Stage 5: Formative sessions + atomic entries
-  const stage5 = new BatchQueue();
+  // Stage 5: Formative sessions + atomic entries (commit headers first, then entries in chunks of 40)
+  const stage5 = new BatchQueue('backup_restore/stage5_formative_headers');
   let restoredFormCount = 0;
 
   for (const item of cols.formativeSessions || []) {
@@ -750,6 +819,20 @@ export async function importFullBackupJson(
     } else {
       stage5.set(doc(db, 'formativeSessions', id), { ...payload, createdAt: serverTimestamp() });
     }
+    await stage5.flushIfNeeded(40);
+  }
+  await stage5.flush();
+
+  stage5.setStageLabel('backup_restore/stage5_formative_entries');
+  for (const item of cols.formativeSessions || []) {
+    const sess = item.session;
+    const entries = item.entries || [];
+    const id = String(sess?.id || '');
+    const classId = String(sess?.classId || '');
+    const subjectId = String(sess?.subjectId || '');
+    if (!id || !validClassIds.has(classId) || !validSubjectIds.has(subjectId)) continue;
+    const prev = existingForm.get(id);
+    const authorUid = prev ? String(prev.authorUid || currentUid) : currentUid;
 
     for (const ent of entries) {
       const studentId = String(ent.studentId || '');
@@ -768,9 +851,8 @@ export async function importFullBackupJson(
         authorUid,
         updatedAt: serverTimestamp(),
       });
+      await stage5.flushIfNeeded(40);
     }
-
-    await stage5.flushIfNeeded(250);
   }
   await stage5.flush();
 

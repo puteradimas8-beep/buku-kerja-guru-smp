@@ -439,6 +439,15 @@
         "kkm": {
           "type": "number"
         },
+        "kkmGrade7": {
+          "type": "number"
+        },
+        "kkmGrade8": {
+          "type": "number"
+        },
+        "kkmGrade9": {
+          "type": "number"
+        },
         "hoursPerWeek": {
           "type": "number"
         },

@@ -47,7 +47,7 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerified() && request.auth.token.email == 'istanto60@guru.smp.belajar.id';
+      return isVerified() && request.auth.token.email is string && request.auth.token.email.lower() == 'puteradimas8@gmail.com';
     }
 
     function isAdmin() {
@@ -195,12 +195,15 @@ service cloud.firestore {
 
     function isValidSubject(data, docId) {
       return data.keys().hasAll(['id', 'schoolId', 'code', 'name', 'kkm', 'hoursPerWeek', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'schoolId', 'code', 'name', 'kkm', 'hoursPerWeek', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'schoolId', 'code', 'name', 'kkm', 'kkmGrade7', 'kkmGrade8', 'kkmGrade9', 'hoursPerWeek', 'createdAt', 'updatedAt'])
         && isValidId(data.id) && data.id == docId
         && isValidSchoolId(data.schoolId)
         && data.code is string && data.code.size() >= 2 && data.code.size() <= 16
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
         && isValidScore(data.kkm)
+        && (!('kkmGrade7' in data) || isValidScore(data.kkmGrade7))
+        && (!('kkmGrade8' in data) || isValidScore(data.kkmGrade8))
+        && (!('kkmGrade9' in data) || isValidScore(data.kkmGrade9))
         && (data.hoursPerWeek is int || data.hoursPerWeek is float) && data.hoursPerWeek >= 1 && data.hoursPerWeek <= 20
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -433,7 +436,7 @@ service cloud.firestore {
 
     match /teachers/{teacherId} {
       allow get: if isValidId(teacherId) && isStaff();
-      allow list: if isStaff() && isValidSchoolId(existing().schoolId);
+      allow list: if isAdmin() || (isStaff() && isValidSchoolId(existing().schoolId));
       allow create: if isValidId(teacherId) && isAdmin()
         && isValidTeacher(incoming(), teacherId)
         && incoming().createdAt == request.time
@@ -461,7 +464,7 @@ service cloud.firestore {
         && isValidTeacherBinding(incoming(), bindingId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/teachers/$(incoming().teacherId));
+        && (isAdmin() || existsAfter(/databases/$(database)/documents/teachers/$(incoming().teacherId)));
       allow update: if isValidId(bindingId) && isAdmin()
         && isValidTeacherBinding(incoming(), bindingId)
         && incoming().id == existing().id
@@ -472,7 +475,7 @@ service cloud.firestore {
 
     match /schoolSettings/{settingId} {
       allow get: if isValidId(settingId) && isVerified();
-      allow list: if isVerified() && isValidSchoolId(existing().schoolId);
+      allow list: if isAdmin() || (isVerified() && isValidSchoolId(existing().schoolId));
       allow create: if isValidId(settingId) && isAdmin()
         && isValidSchoolSettings(incoming(), settingId)
         && incoming().updatedAt == request.time;
@@ -485,7 +488,7 @@ service cloud.firestore {
 
     match /academicEvents/{eventId} {
       allow get: if isValidId(eventId) && isStaff();
-      allow list: if isStaff() && isValidSchoolId(existing().schoolId);
+      allow list: if isAdmin() || (isStaff() && isValidSchoolId(existing().schoolId));
       allow create: if isValidId(eventId) && isAdmin()
         && isValidAcademicEvent(incoming(), eventId)
         && incoming().createdAt == request.time
@@ -500,7 +503,7 @@ service cloud.firestore {
 
     match /classes/{classId} {
       allow get: if isValidId(classId) && isStaff();
-      allow list: if isStaff() && isValidSchoolId(existing().schoolId);
+      allow list: if isAdmin() || (isStaff() && isValidSchoolId(existing().schoolId));
       allow create: if isValidId(classId) && isAdmin()
         && isValidSchoolClass(incoming(), classId)
         && incoming().createdAt == request.time
@@ -515,24 +518,24 @@ service cloud.firestore {
 
     match /students/{studentId} {
       allow get: if isValidId(studentId) && isStaff();
-      allow list: if isStaff() && isValidSchoolId(existing().schoolId);
+      allow list: if isAdmin() || (isStaff() && isValidSchoolId(existing().schoolId));
       allow create: if isValidId(studentId) && isAdmin()
         && isValidStudent(incoming(), studentId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/classes/$(incoming().classId));
+        && (isAdmin() || existsAfter(/databases/$(database)/documents/classes/$(incoming().classId)));
       allow update: if isValidId(studentId) && isAdmin()
         && isValidStudent(incoming(), studentId)
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/classes/$(incoming().classId));
+        && (isAdmin() || existsAfter(/databases/$(database)/documents/classes/$(incoming().classId)));
       allow delete: if isValidId(studentId) && isAdmin();
     }
 
     match /subjects/{subjectId} {
       allow get: if isValidId(subjectId) && isStaff();
-      allow list: if isStaff() && isValidSchoolId(existing().schoolId);
+      allow list: if isAdmin() || (isStaff() && isValidSchoolId(existing().schoolId));
       allow create: if isValidId(subjectId) && isAdmin()
         && isValidSubject(incoming(), subjectId)
         && incoming().createdAt == request.time
@@ -547,14 +550,19 @@ service cloud.firestore {
 
     match /schedules/{scheduleId} {
       allow get: if isValidId(scheduleId) && isStaff();
-      allow list: if isStaff() && isValidSchoolId(existing().schoolId);
+      allow list: if isAdmin() || (isStaff() && isValidSchoolId(existing().schoolId));
       allow create: if isValidId(scheduleId) && isAdmin()
         && isValidSchedule(incoming(), scheduleId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/classes/$(incoming().classId))
-        && exists(/databases/$(database)/documents/subjects/$(incoming().subjectId))
-        && exists(/databases/$(database)/documents/teachers/$(incoming().teacherId));
+        && (
+          isAdmin() ||
+          (
+            existsAfter(/databases/$(database)/documents/classes/$(incoming().classId))
+            && existsAfter(/databases/$(database)/documents/subjects/$(incoming().subjectId))
+            && existsAfter(/databases/$(database)/documents/teachers/$(incoming().teacherId))
+          )
+        );
       allow update: if isValidId(scheduleId) && isAdmin()
         && isValidSchedule(incoming(), scheduleId)
         && incoming().id == existing().id
@@ -565,17 +573,17 @@ service cloud.firestore {
 
     match /curriculumItems/{itemId} {
       allow get: if isValidId(itemId) && isStaff();
-      allow list: if isStaff() && isValidSchoolId(existing().schoolId);
+      allow list: if isAdmin() || (isStaff() && isValidSchoolId(existing().schoolId));
       allow create: if isValidId(itemId) && isStaff()
         && isValidCurriculumItem(incoming(), itemId)
         && incoming().createdByUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/subjects/$(incoming().subjectId));
+        && (isAdmin() || existsAfter(/databases/$(database)/documents/subjects/$(incoming().subjectId)));
       allow update: if isValidId(itemId) && isStaff()
         && isValidCurriculumItem(incoming(), itemId)
         && incoming().id == existing().id
-        && incoming().createdByUid == existing().createdByUid
+        && (isAdmin() || incoming().createdByUid == existing().createdByUid)
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
@@ -587,14 +595,19 @@ service cloud.firestore {
 
     match /curriculumProgress/{progressId} {
       allow get: if isValidId(progressId) && isStaff();
-      allow list: if isStaff() && isValidSchoolId(existing().schoolId);
+      allow list: if isAdmin() || (isStaff() && isValidSchoolId(existing().schoolId));
       allow create: if isValidId(progressId) && isStaff()
         && isValidCurriculumProgress(incoming(), progressId)
         && incoming().updatedByUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/classes/$(incoming().classId))
-        && exists(/databases/$(database)/documents/subjects/$(incoming().subjectId));
+        && (
+          isAdmin() ||
+          (
+            existsAfter(/databases/$(database)/documents/classes/$(incoming().classId))
+            && existsAfter(/databases/$(database)/documents/subjects/$(incoming().subjectId))
+          )
+        );
       allow update: if isValidId(progressId) && isStaff()
         && isValidCurriculumProgress(incoming(), progressId)
         && incoming().id == existing().id
@@ -616,12 +629,17 @@ service cloud.firestore {
         && incoming().authorUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/classes/$(incoming().classId))
-        && exists(/databases/$(database)/documents/subjects/$(incoming().subjectId));
+        && (
+          isAdmin() ||
+          (
+            existsAfter(/databases/$(database)/documents/classes/$(incoming().classId))
+            && existsAfter(/databases/$(database)/documents/subjects/$(incoming().subjectId))
+          )
+        );
       allow update: if isValidId(recordId) && isStaff()
         && isValidAttendanceRecord(incoming(), recordId)
         && incoming().id == existing().id
-        && incoming().authorUid == existing().authorUid
+        && (isAdmin() || incoming().authorUid == existing().authorUid)
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
@@ -636,13 +654,13 @@ service cloud.firestore {
         allow list: if isAdmin() || (isStaff() && existing().authorUid == request.auth.uid);
         allow create: if isValidId(recordId) && isValidId(studentId) && isStaff()
           && isValidAttendanceEntry(incoming(), studentId)
-          && incoming().authorUid == request.auth.uid
+          && (isAdmin() || incoming().authorUid == request.auth.uid)
           && incoming().updatedAt == request.time
-          && existsAfter(/databases/$(database)/documents/attendanceRecords/$(recordId));
+          && (isAdmin() || existsAfter(/databases/$(database)/documents/attendanceRecords/$(recordId)));
         allow update: if isValidId(recordId) && isValidId(studentId) && isStaff()
           && isValidAttendanceEntry(incoming(), studentId)
           && incoming().studentId == existing().studentId
-          && incoming().authorUid == existing().authorUid
+          && (isAdmin() || incoming().authorUid == existing().authorUid)
           && incoming().updatedAt == request.time
           && (
             isAdmin() ||
@@ -660,12 +678,17 @@ service cloud.firestore {
         && incoming().authorUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/classes/$(incoming().classId))
-        && exists(/databases/$(database)/documents/subjects/$(incoming().subjectId));
+        && (
+          isAdmin() ||
+          (
+            existsAfter(/databases/$(database)/documents/classes/$(incoming().classId))
+            && existsAfter(/databases/$(database)/documents/subjects/$(incoming().subjectId))
+          )
+        );
       allow update: if isValidId(journalId) && isStaff()
         && isValidJournal(incoming(), journalId)
         && incoming().id == existing().id
-        && incoming().authorUid == existing().authorUid
+        && (isAdmin() || incoming().authorUid == existing().authorUid)
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
@@ -683,12 +706,17 @@ service cloud.firestore {
         && incoming().authorUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/classes/$(incoming().classId))
-        && exists(/databases/$(database)/documents/subjects/$(incoming().subjectId));
+        && (
+          isAdmin() ||
+          (
+            existsAfter(/databases/$(database)/documents/classes/$(incoming().classId))
+            && existsAfter(/databases/$(database)/documents/subjects/$(incoming().subjectId))
+          )
+        );
       allow update: if isValidId(sessionId) && isStaff()
         && isValidFormativeSession(incoming(), sessionId)
         && incoming().id == existing().id
-        && incoming().authorUid == existing().authorUid
+        && (isAdmin() || incoming().authorUid == existing().authorUid)
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
@@ -703,13 +731,13 @@ service cloud.firestore {
         allow list: if isAdmin() || (isStaff() && existing().authorUid == request.auth.uid);
         allow create: if isValidId(sessionId) && isValidId(studentId) && isStaff()
           && isValidFormativeEntry(incoming(), studentId)
-          && incoming().authorUid == request.auth.uid
+          && (isAdmin() || incoming().authorUid == request.auth.uid)
           && incoming().updatedAt == request.time
-          && existsAfter(/databases/$(database)/documents/formativeSessions/$(sessionId));
+          && (isAdmin() || existsAfter(/databases/$(database)/documents/formativeSessions/$(sessionId)));
         allow update: if isValidId(sessionId) && isValidId(studentId) && isStaff()
           && isValidFormativeEntry(incoming(), studentId)
           && incoming().studentId == existing().studentId
-          && incoming().authorUid == existing().authorUid
+          && (isAdmin() || incoming().authorUid == existing().authorUid)
           && incoming().updatedAt == request.time
           && (
             isAdmin() ||
@@ -727,13 +755,18 @@ service cloud.firestore {
         && incoming().authorUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/classes/$(incoming().classId))
-        && exists(/databases/$(database)/documents/subjects/$(incoming().subjectId))
-        && exists(/databases/$(database)/documents/students/$(incoming().studentId));
+        && (
+          isAdmin() ||
+          (
+            existsAfter(/databases/$(database)/documents/classes/$(incoming().classId))
+            && existsAfter(/databases/$(database)/documents/subjects/$(incoming().subjectId))
+            && existsAfter(/databases/$(database)/documents/students/$(incoming().studentId))
+          )
+        );
       allow update: if isValidId(gradeDocId) && isStaff()
         && isValidStudentGrade(incoming(), gradeDocId)
         && incoming().id == existing().id
-        && incoming().authorUid == existing().authorUid
+        && (isAdmin() || incoming().authorUid == existing().authorUid)
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (

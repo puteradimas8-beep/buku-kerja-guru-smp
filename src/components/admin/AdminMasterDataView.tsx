@@ -8,7 +8,7 @@ import {
   type BackupSummaryCounts,
 } from '@/src/lib/backupUtils';
 import { makeId, normalizeTeacherName, todayIsoDate } from '@/src/lib/validation';
-import type { AcademicEventCategory, Gender, Student } from '@/src/types';
+import type { AcademicEventCategory, Gender, SchoolClass, Student } from '@/src/types';
 
 type MasterTab = 'classes' | 'students' | 'calendar' | 'backup';
 
@@ -30,6 +30,7 @@ export function AdminMasterDataView() {
   const [tab, setTab] = useState<MasterTab>('classes');
 
   // Class form
+  const [editingClassId, setEditingClassId] = useState<string | null>(null);
   const [clsName, setClsName] = useState('');
   const [clsGrade, setClsGrade] = useState<7 | 8 | 9>(7);
   const [clsHomeroom, setClsHomeroom] = useState('');
@@ -78,18 +79,35 @@ export function AdminMasterDataView() {
     [academicEvents]
   );
 
+  const resetClassForm = () => {
+    setEditingClassId(null);
+    setClsName('');
+    setClsGrade(7);
+    setClsHomeroom('');
+  };
+
+  const startEditClass = (cls: SchoolClass) => {
+    setEditingClassId(cls.id);
+    setClsName(cls.name);
+    setClsGrade(cls.grade);
+    setClsHomeroom(cls.homeroomTeacherName || '');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleAddClass = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!clsName.trim()) return;
+    const editingClass = editingClassId
+      ? classes.find((c) => c.id === editingClassId)
+      : undefined;
     await saveClass({
-      id: makeId('cls'),
+      id: editingClassId || makeId('cls'),
       name: clsName.trim(),
       grade: clsGrade,
       homeroomTeacherName: clsHomeroom.trim(),
-      academicYear: settings.academicYear,
+      academicYear: editingClass?.academicYear || settings.academicYear,
     });
-    setClsName('');
-    setClsHomeroom('');
+    resetClassForm();
   };
 
   const resetStudentForm = () => {
@@ -143,6 +161,20 @@ export function AdminMasterDataView() {
     setEvtDesc('');
   };
 
+  const formatBackupError = (err: unknown, fallback: string) => {
+    const raw = err instanceof Error ? err.message : fallback;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed?.error) {
+        const who = parsed?.authInfo?.email ? ` (akun: ${parsed.authInfo.email})` : '';
+        return `Operasi database (${parsed.operationType} pada ${parsed.path})${who} ditolak: ${parsed.error}`;
+      }
+    } catch {
+      // Not JSON
+    }
+    return raw;
+  };
+
   const handleExportBackup = async () => {
     setBackingUp(true);
     setBackupMessage(null);
@@ -156,7 +188,7 @@ export function AdminMasterDataView() {
     } catch (err) {
       setBackupMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Gagal mengekspor cadangan data.',
+        text: formatBackupError(err, 'Gagal mengekspor cadangan data.'),
       });
     } finally {
       setBackingUp(false);
@@ -179,7 +211,7 @@ export function AdminMasterDataView() {
     } catch (err) {
       setBackupMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Gagal memulihkan file cadangan.',
+        text: formatBackupError(err, 'Gagal memulihkan file cadangan.'),
       });
     } finally {
       setRestoring(false);
@@ -226,56 +258,73 @@ export function AdminMasterDataView() {
         <div className="space-y-6">
           <form
             onSubmit={(e) => void handleAddClass(e)}
-            className="bg-white border border-slate-200 rounded-lg p-5 grid grid-cols-1 sm:grid-cols-4 gap-4 items-end"
+            className="bg-white border border-slate-200 rounded-lg p-5 space-y-3"
           >
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Nama Kelas *
-              </label>
-              <input
-                type="text"
-                required
-                maxLength={20}
-                value={clsName}
-                onChange={(e) => setClsName(e.target.value)}
-                placeholder="Contoh: 7D"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Tingkat
-              </label>
-              <select
-                value={clsGrade}
-                onChange={(e) => setClsGrade(Number(e.target.value) as 7 | 8 | 9)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+            {editingClassId && (
+              <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                <span className="text-xs font-semibold text-teal-800">
+                  Mode Edit Data Kelas
+                </span>
+                <button
+                  type="button"
+                  onClick={resetClassForm}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-xs text-slate-600 bg-slate-100 hover:bg-slate-200 rounded cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                  Batal
+                </button>
+              </div>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 items-end">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Nama Kelas *
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={20}
+                  value={clsName}
+                  onChange={(e) => setClsName(e.target.value)}
+                  placeholder="Contoh: 7D"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Tingkat
+                </label>
+                <select
+                  value={clsGrade}
+                  onChange={(e) => setClsGrade(Number(e.target.value) as 7 | 8 | 9)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                >
+                  <option value={7}>Kelas 7</option>
+                  <option value={8}>Kelas 8</option>
+                  <option value={9}>Kelas 9</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Wali Kelas
+                </label>
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={clsHomeroom}
+                  onChange={(e) => setClsHomeroom(e.target.value)}
+                  placeholder="Nama wali kelas..."
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <button
+                type="submit"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md cursor-pointer"
               >
-                <option value={7}>Kelas 7</option>
-                <option value={8}>Kelas 8</option>
-                <option value={9}>Kelas 9</option>
-              </select>
+                {editingClassId ? <Save className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                {editingClassId ? 'Simpan Kelas' : 'Tambah Kelas'}
+              </button>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Wali Kelas
-              </label>
-              <input
-                type="text"
-                maxLength={120}
-                value={clsHomeroom}
-                onChange={(e) => setClsHomeroom(e.target.value)}
-                placeholder="Nama wali kelas..."
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
-            </div>
-            <button
-              type="submit"
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              Tambah Kelas
-            </button>
           </form>
 
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -287,7 +336,7 @@ export function AdminMasterDataView() {
                   <th className="py-3 px-4">Wali Kelas</th>
                   <th className="py-3 px-4">Tahun Ajaran</th>
                   <th className="py-3 px-4 text-right">Jumlah Siswa</th>
-                  <th className="py-3 px-4 text-right">Hapus</th>
+                  <th className="py-3 px-4 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-xs">
@@ -308,10 +357,19 @@ export function AdminMasterDataView() {
                       <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
                         {count}
                       </td>
-                      <td className="py-3 px-4 text-right">
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => startEditClass(c)}
+                          title="Edit kelas"
+                          className="p-1.5 text-slate-400 hover:text-teal-700 cursor-pointer mr-1"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => void deleteClass(c.id)}
+                          title="Hapus kelas"
                           className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />

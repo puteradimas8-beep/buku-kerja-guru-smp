@@ -69,6 +69,123 @@ export interface MonthlyAttendanceExportRow {
   note: string;
 }
 
+export interface AttendanceSheetExportData {
+  colStart: number;
+  columnDates: string[];
+  monthlyRows: MonthlyAttendanceExportRow[];
+}
+
+function buildAttendanceSheetWorksheet(params: {
+  titleSchool: string;
+  acadYear: string;
+  subjUpper: string;
+  semUpper: string;
+  clsUpper: string;
+  colStart: number;
+  columnDates: string[];
+  monthlyRows: MonthlyAttendanceExportRow[];
+}) {
+  const dayNumbers = Array.from({ length: 31 }, (_, i) => params.colStart + i);
+  const aoa: Array<Array<string | number>> = [
+    ['DAFTAR HADIR SISWA'],
+    [params.titleSchool],
+    [`TAHUN AJARAN ${params.acadYear}`],
+    [
+      `MATA PELAJARAN : ${params.subjUpper}`,
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      `SEMESTER : ${params.semUpper}`,
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      params.clsUpper,
+    ],
+    [
+      'NO',
+      'NOMOR INDUK',
+      '',
+      'NAMA',
+      'L/P',
+      ...dayNumbers.map((d) => d),
+      'JUMLAH',
+      '',
+      '',
+      'KET',
+    ],
+    [
+      '',
+      'NIS',
+      'NISN',
+      '',
+      '',
+      ...dayNumbers.map((_, idx) => params.columnDates?.[idx] || ''),
+      'S',
+      'I',
+      'A',
+      '',
+    ],
+    ...params.monthlyRows.map((row, idx) => [
+      idx + 1,
+      row.nis,
+      row.nisn || '-',
+      row.name,
+      row.gender,
+      ...dayNumbers.map((d) => row.days[d] || ''),
+      row.totalS || 0,
+      row.totalI || 0,
+      row.totalA || 0,
+      row.note || '',
+    ]),
+  ];
+
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 39 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 39 } },
+    { s: { r: 2, c: 0 }, e: { r: 2, c: 39 } },
+    { s: { r: 4, c: 0 }, e: { r: 5, c: 0 } }, // NO
+    { s: { r: 4, c: 1 }, e: { r: 4, c: 2 } }, // NOMOR INDUK
+    { s: { r: 4, c: 3 }, e: { r: 5, c: 3 } }, // NAMA
+    { s: { r: 4, c: 4 }, e: { r: 5, c: 4 } }, // L/P
+    { s: { r: 4, c: 36 }, e: { r: 4, c: 38 } }, // JUMLAH
+    { s: { r: 4, c: 39 }, e: { r: 5, c: 39 } }, // KET
+  ];
+  ws['!cols'] = [
+    { wch: 4 },
+    { wch: 8 },
+    { wch: 13 },
+    { wch: 28 },
+    { wch: 5 },
+    ...dayNumbers.map(() => ({ wch: 3.2 })),
+    { wch: 4 },
+    { wch: 4 },
+    { wch: 4 },
+    { wch: 18 },
+  ];
+  return ws;
+}
+
 export function exportAttendanceToExcel(params: {
   month?: string;
   date?: string;
@@ -79,117 +196,47 @@ export function exportAttendanceToExcel(params: {
   academicYear?: string;
   columnDates?: string[];
   monthlyRows?: MonthlyAttendanceExportRow[];
+  sheets?: AttendanceSheetExportData[];
   entries?: AttendanceEntry[];
 }): void {
-  if (params.monthlyRows) {
-    const dayNumbers = Array.from({ length: 31 }, (_, i) => i + 1);
+  const sheetsToExport: AttendanceSheetExportData[] | null =
+    params.sheets && params.sheets.length > 0
+      ? params.sheets
+      : params.monthlyRows
+        ? [
+            {
+              colStart: 1,
+              columnDates: params.columnDates || [],
+              monthlyRows: params.monthlyRows,
+            },
+          ]
+        : null;
+
+  if (sheetsToExport) {
     const titleSchool = (params.schoolName || 'UPT SMP NEGERI 2 AMBARAWA').toUpperCase();
     const acadYear = params.academicYear || '-';
     const subjUpper = (params.subjectName || '-').toUpperCase();
     const semUpper = (params.semester || '-').toUpperCase();
     const clsUpper = `KELAS ${params.className}`.toUpperCase();
 
-    const aoa: Array<Array<string | number>> = [
-      ['DAFTAR HADIR SISWA'],
-      [titleSchool],
-      [`TAHUN AJARAN ${acadYear}`],
-      [
-        `MATA PELAJARAN : ${subjUpper}`,
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        `SEMESTER : ${semUpper}`,
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        clsUpper,
-      ],
-      [
-        'NO',
-        'NOMOR INDUK',
-        '',
-        'NAMA',
-        'L/P',
-        ...dayNumbers.map((d) => d),
-        'JUMLAH',
-        '',
-        '',
-        'KET',
-      ],
-      [
-        '',
-        'NIS',
-        'NISN',
-        '',
-        '',
-        ...dayNumbers.map((_, idx) => params.columnDates?.[idx] || ''),
-        'S',
-        'I',
-        'A',
-        '',
-      ],
-      ...params.monthlyRows.map((row, idx) => [
-        idx + 1,
-        row.nis,
-        row.nisn || '-',
-        row.name,
-        row.gender,
-        ...dayNumbers.map((d) => row.days[d] || ''),
-        row.totalS || 0,
-        row.totalI || 0,
-        row.totalA || 0,
-        row.note || '',
-      ]),
-    ];
-
-    const ws = XLSX.utils.aoa_to_sheet(aoa);
-    ws['!merges'] = [
-      { s: { r: 0, c: 0 }, e: { r: 0, c: 39 } },
-      { s: { r: 1, c: 0 }, e: { r: 1, c: 39 } },
-      { s: { r: 2, c: 0 }, e: { r: 2, c: 39 } },
-      { s: { r: 4, c: 0 }, e: { r: 5, c: 0 } }, // NO
-      { s: { r: 4, c: 1 }, e: { r: 4, c: 2 } }, // NOMOR INDUK
-      { s: { r: 4, c: 3 }, e: { r: 5, c: 3 } }, // NAMA
-      { s: { r: 4, c: 4 }, e: { r: 5, c: 4 } }, // L/P
-      { s: { r: 4, c: 36 }, e: { r: 4, c: 38 } }, // JUMLAH
-      { s: { r: 4, c: 39 }, e: { r: 5, c: 39 } }, // KET
-    ];
-    ws['!cols'] = [
-      { wch: 4 },
-      { wch: 8 },
-      { wch: 13 },
-      { wch: 28 },
-      { wch: 5 },
-      ...dayNumbers.map(() => ({ wch: 3.2 })),
-      { wch: 4 },
-      { wch: 4 },
-      { wch: 4 },
-      { wch: 18 },
-    ];
-
     const wb = XLSX.utils.book_new();
-    const safeSheet = `ABSEN ${params.className}`.slice(0, 31);
-    XLSX.utils.book_append_sheet(wb, ws, safeSheet);
+    sheetsToExport.forEach((sheet, idx) => {
+      const ws = buildAttendanceSheetWorksheet({
+        titleSchool,
+        acadYear,
+        subjUpper,
+        semUpper,
+        clsUpper,
+        colStart: sheet.colStart,
+        columnDates: sheet.columnDates,
+        monthlyRows: sheet.monthlyRows,
+      });
+      const baseName = `ABSEN ${params.className}`;
+      const sheetName =
+        idx === 0 ? baseName.slice(0, 31) : `${baseName.slice(0, 25)} (${idx + 1})`;
+      XLSX.utils.book_append_sheet(wb, ws, sheetName);
+    });
+
     const periodTag = params.month || params.date || new Date().toISOString().slice(0, 7);
     XLSX.writeFile(wb, `Daftar_Hadir_${params.className.replace(/\s+/g, '_')}_${periodTag}.xlsx`);
     return;
@@ -213,6 +260,201 @@ export function exportAttendanceToExcel(params: {
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, `Absensi_${params.className}`);
   XLSX.writeFile(wb, `Daftar_Hadir_${params.className}_${params.date || 'rekap'}.xlsx`);
+}
+
+export function exportAttendanceToPdf(params: {
+  schoolName: string;
+  academicYear: string;
+  semester: string;
+  className: string;
+  subjectName: string;
+  principalName: string;
+  principalNip: string;
+  teacherName: string;
+  teacherNip: string;
+  sheets: AttendanceSheetExportData[];
+}): void {
+  if (!params.sheets.length) return;
+
+  const doc = new jsPDF({
+    orientation: 'landscape',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 10;
+  const centerX = pageWidth / 2;
+
+  params.sheets.forEach((sheet, sheetIdx) => {
+    if (sheetIdx > 0) {
+      doc.addPage();
+    }
+
+    const dayNumbers = Array.from({ length: 31 }, (_, i) => sheet.colStart + i);
+    const colEnd = sheet.colStart + 30;
+    const schoolUpper = (params.schoolName || 'UPT SMP NEGERI 2 AMBARAWA').toUpperCase();
+    const subjUpper = (params.subjectName || '-').toUpperCase();
+    const semUpper = (params.semester || '-').toUpperCase();
+    const clsLabel =
+      params.sheets.length > 1
+        ? `KELAS ${(params.className || '-').toUpperCase()} · LEMBAR ${sheetIdx + 1} (${sheet.colStart}–${colEnd})`
+        : `KELAS ${(params.className || '-').toUpperCase()}`;
+
+    doc.setTextColor(15, 23, 42);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.text('DAFTAR HADIR SISWA', centerX, 12.5, { align: 'center' });
+    doc.setFontSize(9.5);
+    doc.text(schoolUpper, centerX, 17, { align: 'center' });
+    doc.text(`TAHUN AJARAN ${params.academicYear || '-'}`, centerX, 21.5, {
+      align: 'center',
+    });
+
+    doc.setFontSize(8);
+    doc.text(`MATA PELAJARAN : ${subjUpper}`, marginX, 27.5);
+    doc.text(`SEMESTER : ${semUpper}`, centerX, 27.5, { align: 'center' });
+    doc.text(clsLabel, pageWidth - marginX, 27.5, { align: 'right' });
+
+    const headRow1 = [
+      { content: 'NO', rowSpan: 2 },
+      { content: 'NOMOR INDUK', colSpan: 2 },
+      { content: 'NAMA', rowSpan: 2 },
+      { content: 'L/P', rowSpan: 2 },
+      ...dayNumbers.map((d) => String(d)),
+      { content: 'JUMLAH', colSpan: 3 },
+      { content: 'KET', rowSpan: 2 },
+    ];
+
+    const headRow2 = [
+      'NIS',
+      'NISN',
+      ...dayNumbers.map((_, idx) => sheet.columnDates[idx] || ''),
+      'S',
+      'I',
+      'A',
+    ];
+
+    const bodyRows = sheet.monthlyRows.map((row, idx) => [
+      String(idx + 1),
+      row.nis || '',
+      row.nisn || '',
+      (row.name || '').toUpperCase(),
+      row.gender || '',
+      ...dayNumbers.map((d) => row.days[d] || ''),
+      row.totalS > 0 ? String(row.totalS) : '',
+      row.totalI > 0 ? String(row.totalI) : '',
+      row.totalA > 0 ? String(row.totalA) : '',
+      row.note || '',
+    ]);
+
+    const columnStyles: Record<number, { cellWidth: number; halign: 'left' | 'center' | 'right' }> = {
+      0: { cellWidth: 6, halign: 'center' },
+      1: { cellWidth: 10, halign: 'center' },
+      2: { cellWidth: 19, halign: 'center' },
+      3: { cellWidth: 39, halign: 'left' },
+      4: { cellWidth: 6, halign: 'center' },
+    };
+    for (let i = 0; i < 31; i++) {
+      columnStyles[5 + i] = { cellWidth: 5.2, halign: 'center' };
+    }
+    columnStyles[36] = { cellWidth: 5, halign: 'center' };
+    columnStyles[37] = { cellWidth: 5, halign: 'center' };
+    columnStyles[38] = { cellWidth: 5, halign: 'center' };
+    columnStyles[39] = { cellWidth: 20.8, halign: 'left' };
+
+    autoTable(doc, {
+      startY: 29.5,
+      margin: { left: marginX, right: marginX, top: 10, bottom: 10 },
+      theme: 'grid',
+      styles: {
+        font: 'helvetica',
+        fontSize: 6.3,
+        textColor: [15, 23, 42],
+        lineColor: [15, 23, 42],
+        lineWidth: 0.2,
+        cellPadding: { top: 0.7, right: 0.4, bottom: 0.7, left: 0.4 },
+        valign: 'middle',
+        overflow: 'linebreak',
+      },
+      headStyles: {
+        fillColor: [248, 250, 252],
+        textColor: [15, 23, 42],
+        fontStyle: 'bold',
+        fontSize: 6.2,
+        halign: 'center',
+        valign: 'middle',
+        lineColor: [15, 23, 42],
+        lineWidth: 0.2,
+      },
+      head: [headRow1, headRow2],
+      body: bodyRows,
+      columnStyles,
+      didParseCell: (data) => {
+        if (data.section === 'head' && data.row.index === 1 && data.column.index >= 5 && data.column.index <= 35) {
+          data.cell.styles.fontSize = 5.1;
+          data.cell.styles.cellPadding = { top: 0.6, right: 0.15, bottom: 0.6, left: 0.15 };
+        }
+        if (data.section === 'body' && data.column.index >= 5 && data.column.index <= 35) {
+          const code = String(data.cell.raw || '');
+          data.cell.styles.fontStyle = 'bold';
+          if (code === 'H') {
+            data.cell.styles.textColor = [6, 95, 70];
+          } else if (code === 'S') {
+            data.cell.styles.fillColor = [240, 249, 255];
+            data.cell.styles.textColor = [7, 89, 133];
+          } else if (code === 'I') {
+            data.cell.styles.fillColor = [255, 251, 235];
+            data.cell.styles.textColor = [146, 64, 14];
+          } else if (code === 'A') {
+            data.cell.styles.fillColor = [255, 241, 242];
+            data.cell.styles.textColor = [190, 18, 60];
+          }
+        }
+      },
+    });
+
+    const lastAutoTable = (doc as unknown as { lastAutoTable?: { finalY?: number } })
+      .lastAutoTable;
+    const tableEndY = lastAutoTable?.finalY ?? 150;
+    let sigY = tableEndY + 5;
+    if (sigY + 24 > pageHeight - 6) {
+      doc.addPage();
+      sigY = 16;
+    }
+
+    const leftSigX = marginX + 12;
+    const rightSigX = 195;
+    const principalName = params.principalName || '-';
+    const principalNip = params.principalNip || '-';
+    const teacherName = params.teacherName || '-';
+    const teacherNip = params.teacherNip || '-';
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Mengetahui,', leftSigX, sigY);
+    doc.text('Kepala Sekolah', leftSigX, sigY + 3.8);
+    doc.text('Guru Mata Pelajaran', rightSigX, sigY + 3.8);
+
+    const nameY = sigY + 17;
+    doc.setFont('helvetica', 'bold');
+    doc.text(principalName, leftSigX, nameY);
+    doc.setLineWidth(0.25);
+    doc.line(leftSigX, nameY + 0.7, leftSigX + doc.getTextWidth(principalName), nameY + 0.7);
+
+    doc.text(teacherName, rightSigX, nameY);
+    doc.line(rightSigX, nameY + 0.7, rightSigX + doc.getTextWidth(teacherName), nameY + 0.7);
+
+    doc.setFont('helvetica', 'normal');
+    doc.text(`NIP. ${principalNip}`, leftSigX, nameY + 3.8);
+    doc.text(`NIP. ${teacherNip}`, rightSigX, nameY + 3.8);
+  });
+
+  doc.save(
+    `Daftar_Hadir_${(params.className || 'Kelas').replace(/\s+/g, '_')}_${new Date().toISOString().slice(0, 10)}.pdf`
+  );
 }
 
 export function exportJournalsToExcel(

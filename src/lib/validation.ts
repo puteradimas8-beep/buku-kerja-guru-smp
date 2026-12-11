@@ -92,6 +92,19 @@ export function getPredikat(score: number, kkm: number): { label: string; tuntas
   return { label: 'D (Perlu Bimbingan)', tuntas: false };
 }
 
+export function getSubjectKkmForGrade(
+  subject:
+    | { kkm?: number; kkmGrade7?: number; kkmGrade8?: number; kkmGrade9?: number }
+    | undefined,
+  grade?: 7 | 8 | 9
+): number {
+  if (!subject) return 75;
+  if (grade === 7) return clampScore(subject.kkmGrade7 ?? subject.kkm ?? 75);
+  if (grade === 8) return clampScore(subject.kkmGrade8 ?? subject.kkm ?? 75);
+  if (grade === 9) return clampScore(subject.kkmGrade9 ?? subject.kkm ?? 75);
+  return clampScore(subject.kkm ?? 75);
+}
+
 const DAYS_ID = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
 const MONTHS_ID = [
   'Januari',
